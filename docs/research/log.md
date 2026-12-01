@@ -114,3 +114,47 @@ Carrier offsets are all within ±1 kHz, or ≤ 10 ppm at 100 MHz. That is plausi
 - The new defaults are an 80 kHz cutoff (about 7 dB above the narrowest choice that still passes ±75 kHz deviation plus the main audio energy) and click suppression, which holds the last good discriminator sample through a click. Net result on this capture: **+2.9 dB and 56 % fewer clicks** than a wide filter.
 
 **Conclusion.** The static comes mainly from a weak signal at the antenna: the carrier is about 11 dB above noise, right at FM threshold. Software can claw back a few dB and soften the clicks, but the real fix is RF: a better or higher antenna, and moving the receiver away from the iMac and hub with a USB extension cable. The strong clock spurs (entry 9 above) suggest local interference is part of the problem. *Next:* repeat these measurements with a USB extension cable and a better antenna to separate antenna gain from local interference.
+
+---
+
+## 2026-12-01 (late): "popping": driver ruled out, receiver placement, demodulator hardening
+
+**Report.** Erik heard a lot of popping in the improved clip. He then moved the receiver away from the iMac. He has no other antenna.
+
+**1. Is the driver at fault? No.**
+- `tools/msi_glitch.c` folds the sample-to-sample step |x[n] − x[n−1]| by position within the 252-sample USB block. Over 24 M samples the profile is flat: 678–690 LSB, max/mean 1.008, block edge 681.7 against a mean of 684.3. There were zero outliers above 5× the mean step. Unpacking is clean at block boundaries.
+- Three 30 s recordings straight to disk (72 M samples each, with block-header logging) each showed only the single start-up gap (3,150 / 4,995 / 4,821 samples, right after START) and no mid-stream gaps. Disk writes inside the USB callback do not cause drops at 2.4 MS/s.
+
+**2. Moving the receiver away from the iMac** (same antenna, 104.9 MHz, 10 s, same decoder settings):
+
+| | Station above floor (586 Hz bins) | 104.000 MHz spur | Pilot-to-noise | Clicks per second |
+|---|---|---|---|---|
+| Next to iMac | 16.6 dB | −47.6 dBFS | 21.7 dB | 1,664 |
+| Moved away | 23.3 dB | not detected | **31.0 dB** | **31** |
+
+The iMac and USB hub were a major noise source. The 104 MHz clock spur disappearing confirms that it was radiated by the host and not generated inside the receiver. This is a strong practical finding for the paper: placement is worth about 9 dB, which no amount of software recovers.
+
+**3. Character of the remaining clicks.** Click events come in bursts of about 1 ms (for example 374.5–375.6 ms). At the click, the carrier amplitude is mostly *not* faded (median 0.76 × average), so these are not classic deep-fade threshold clicks. Mean carrier amplitude against instantaneous frequency shows a tilt: 0.0253 at −60 kHz against 0.0384 at +20 kHz, about 3.6 dB. Clicks are 4× more likely while the station swings negative (86 events below −20 kHz against 21 above), even though both sides are occupied equally often (16.0 % / 15.9 %). In short, the low side of the channel has lower local CNR.
+- Shifting the channel filter (−s) to cut the low side did not help (best was 29/s against 31/s; narrower settings were much worse). So this is not an adjacent-channel signal outside the passband.
+- Click rate varies a lot from capture to capture at identical settings (31/s to 80/s), so it depends on time (programme loudness, changes in the indoor propagation as people move). Only A/B comparisons on the *same* capture are meaningful.
+
+**4. Demodulator hardening** (`tools/msi_fm.c`):
+- **Click blanking** now triggers on large deviation (> 100 kHz) *or* a carrier fade (|y| < 0.25 × 10 ms average). It blanks ±3 samples around each event through a 7-sample delay line, because the ramp into a phase wrap is already corrupted.
+- **CMA multipath equalizer** (new, `-e`/`-m`). This is a complex FIR at 480 kHz, adapted so that the constant envelope of FM is restored, with AGC normalisation and adaptation held off during the first 10 ms. The first version diverged to NaN because the AGC started at 1e-6 and blew up the first input samples. Fixed with a running-mean warm-up and a guard on |y|² < 9.
+
+Results, all on the same 10 s post-move capture:
+
+| Equalizer | Pilot-to-noise (dB) | Clicks per second |
+|---|---|---|
+| off | 30.9 | 31 |
+| 7 taps, μ = 2e-3 | 30.6 | 26 |
+| 15 taps, μ = 2e-3 | 30.4 | 26 |
+| 31 taps, μ = 2e-3 | 29.9 | 31 |
+| **15 taps, μ = 5e-4 (new default)** | **30.9** | **22** |
+| 15 taps, μ = 5e-3 | 30.1 | 22 |
+
+The default chain (80 kHz filter, CMA at 15 taps / 5e-4, click blanking) gives 22 clicks per second against 34 for a plain wide-filter decoder on the same capture. Overall progress on 104.9 MHz since the first clip: **about 1,800 → 22 clicks per second**, from placement plus decoder.
+
+**Conclusion.** The remaining pops are RF-limited (a weak indoor signal whose quality varies over time), not a driver defect. The cheapest next improvement is the antenna: a simple dipole of two 75 cm wires, vertical and near a window, or the supplied whip fully extended and placed high. A 12 dB gain there would push the station well above FM threshold.
+
+**Ideas for the paper and the app.** The CMA equalizer, fade-aware click blanking and a stereo decoder are worth carrying into the product. A proper measurement of the clock harmonic radiated by the host, as a function of distance, would make a good figure.

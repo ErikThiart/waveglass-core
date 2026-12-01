@@ -4,7 +4,8 @@
  * Expects a capture at 2.4 MS/s. Pipeline:
  *   shift by -offset
  *   -> FIR anti-alias, /5 to 480 kHz
- *   -> FIR channel filter (sharp, default +/-100 kHz), /2 to 240 kHz
+ *   -> FIR channel filter (sharp, default +/-80 kHz), /2 to 240 kHz
+ *   -> CMA multipath equalizer (default 15 taps at 480 kHz)
  *   -> quadrature discriminator (optional click suppression)
  *   -> FIR audio low-pass 15 kHz, /5 to 48 kHz -> de-emphasis -> WAV
  *
@@ -64,6 +65,15 @@ static void wav_header(FILE *f, uint32_t samples)
 
 /* Complex FIR with a doubled history buffer so the dot product is contiguous. */
 typedef struct { const double *h; int n, pos; double complex *z; } cfir;
+typedef struct { const double complex *h; int n, pos; double complex *z; } ccfir;
+static void ccfir_push(ccfir *f, double complex x) { f->pos = (f->pos + 1) % f->n; f->z[f->pos] = f->z[f->pos + f->n] = x; }
+static double complex ccfir_out(const ccfir *f)
+{
+    double complex y = 0;
+    const double complex *z = f->z + f->pos + 1;
+    for (int k = 0; k < f->n; k++) y += z[k] * f->h[k];
+    return y;
+}
 static void cfir_push(cfir *f, double complex x) { f->pos = (f->pos + 1) % f->n; f->z[f->pos] = f->z[f->pos + f->n] = x; }
 static double complex cfir_out(const cfir *f)
 {
@@ -89,21 +99,28 @@ static void usage(const char *p)
         "usage: %s [options] in.cs16 out.wav\n"
         "  -o <Hz>   station offset from the capture centre\n"
         "  -c <Hz>   channel filter cutoff (default 80e3)\n"
+        "  -s <Hz>   shift the channel filter (asymmetric filtering against an adjacent signal)\n"
         "  -t <us>   de-emphasis time constant (default 50; use 75 in the Americas)\n"
+        "  -e <taps> multipath equalizer length at 480 kHz, 0 = off (default 15)\n"
+        "  -m <mu>   equalizer step size (default 5e-4)\n"
         "  -k / -K   click suppression on (default) / off\n", p);
 }
 
 int main(int argc, char **argv)
 {
-    double offset = 0, tau = 50e-6, chan_cut = 80e3;
-    int declick = 1, opt;
-    while ((opt = getopt(argc, argv, "o:t:c:kK")) != -1) {
+    double offset = 0, tau = 50e-6, chan_cut = 80e3, chan_shift = 0;
+    int declick = 1, eq_taps = 15, opt;
+    double eq_mu = 5e-4;
+    while ((opt = getopt(argc, argv, "o:t:c:s:kKe:m:")) != -1) {
         switch (opt) {
         case 'o': offset = atof(optarg); break;
         case 't': tau = atof(optarg) * 1e-6; break;
         case 'c': chan_cut = atof(optarg); break;
+        case 's': chan_shift = atof(optarg); break;
         case 'k': declick = 1; break;
         case 'K': declick = 0; break;
+        case 'e': eq_taps = atoi(optarg); break;
+        case 'm': eq_mu = atof(optarg); break;
         default: usage(argv[0]); return 1;
         }
     }
@@ -112,21 +129,39 @@ int main(int argc, char **argv)
     FILE *in = fopen(argv[optind], "rb"), *out = fopen(argv[optind + 1], "wb");
     if (!in || !out) { perror("open"); return 1; }
 
-    static double ha[TA], hb[TB], hc[TC];
+    static double ha[TA], hb_re[TB], hc[TC];
+    static double complex hb[TB];
     static double complex za[2 * TA], zb[2 * TB];
     static double zc[2 * TC];
     design_lowpass(ha, TA, 200e3, IN_RATE);
-    design_lowpass(hb, TB, chan_cut, RATE_A);
+    design_lowpass(hb_re, TB, chan_cut, RATE_A);
+    for (int k = 0; k < TB; k++)   /* shift the passband by chan_shift: asymmetric channel filter */
+        hb[k] = hb_re[k] * cexp(2.0 * I * M_PI * chan_shift * (k - (TB - 1) / 2.0) / RATE_A);
     design_lowpass(hc, TC, 15e3, MID_RATE);
-    cfir fa = { ha, TA, 0, za }, fb = { hb, TB, 0, zb };
+    cfir fa = { ha, TA, 0, za };
+    ccfir fb = { hb, TB, 0, zb };
     rfir fc = { hc, TC, 0, zc };
 
     int ca = 0, cb = 0, cc = 0;
     double complex prev = 1, nco = 1, step = cexp(-2.0 * I * M_PI * offset / IN_RATE);
     double alpha = 1.0 - exp(-1.0 / (OUT_RATE * tau)), deemph = 0, last_good = 0;
     uint32_t nout = 0;
-    long nin = 0, nmid = 0, clicks = 0;
+    long nin = 0, nmid = 0, clicks = 0, fades = 0, blanked = 0;
+    enum { GUARD = 3, DL = 2 * GUARD + 1 };
+    double dl_val[DL] = { 0 }, amp_avg = 0;
+    int dl_bad[DL] = { 0 }, dl_pos = 0;
+    FILE *demod_dump = getenv("MSI_DEMOD_DUMP") ? fopen(getenv("MSI_DEMOD_DUMP"), "wb") : NULL;
+    FILE *click_log = getenv("MSI_CLICK_LOG") ? fopen(getenv("MSI_CLICK_LOG"), "w") : NULL;
     double dsum = 0;
+
+    /* CMA equalizer state */
+    enum { EQ_MAX = 64 };
+    static double complex eq_w[EQ_MAX], eq_x[2 * EQ_MAX];
+    int eq_pos = 0;
+    double pwr = 1e-6;
+    long eq_n = 0;
+    if (eq_taps > EQ_MAX) eq_taps = EQ_MAX;
+    if (eq_taps) eq_w[eq_taps / 2] = 1;   /* start as a pass-through */
 
     /* single-bin DFTs over 10 ms blocks: pilot, two pilot references, guard-band noise */
     enum { NB = 8 };
@@ -150,21 +185,68 @@ int main(int argc, char **argv)
             cfir_push(&fa, x);
             if (++ca < DEC_A) continue;
             ca = 0;
-            cfir_push(&fb, cfir_out(&fa));
+            ccfir_push(&fb, cfir_out(&fa));
+
+            /*
+             * Multipath equalizer (constant modulus algorithm) at 480 kHz.
+             * A broadcast FM signal has a constant envelope; reflections
+             * break that. CMA adapts a short complex FIR to restore |y| = 1,
+             * which undoes the echo without knowing the transmitted signal.
+             */
+            double complex xa = ccfir_out(&fb);
+            if (eq_taps) {
+                double p_in = creal(xa) * creal(xa) + cimag(xa) * cimag(xa);
+                pwr = eq_n < 480 ? pwr + (p_in - pwr) / (double)(eq_n + 1)   /* running mean while warming up */
+                                 : pwr + (p_in - pwr) * (1.0 / 480);        /* then ~1 ms AGC */  /* ~1 ms AGC */
+                double complex xn = xa / sqrt(pwr + 1e-20);
+                eq_pos = (eq_pos + 1) % eq_taps;
+                eq_x[eq_pos] = eq_x[eq_pos + eq_taps] = xn;
+                const double complex *xv = eq_x + eq_pos + 1;   /* oldest .. newest */
+                double complex ye = 0;
+                for (int k = 0; k < eq_taps; k++) ye += eq_w[k] * xv[k];
+                double m2 = creal(ye) * creal(ye) + cimag(ye) * cimag(ye);
+                /* adapt only once the AGC has settled, and never on wild outputs */
+                if (++eq_n > 4800 && m2 < 9.0) {
+                    double complex err = ye * (m2 - 1.0);
+                    for (int k = 0; k < eq_taps; k++) eq_w[k] -= eq_mu * err * conj(xv[k]);
+                }
+                xa = ye;
+            }
+
             if (++cb < DEC_B) continue;
             cb = 0;
-            double complex y = cfir_out(&fb);
+            double complex y = xa;
 
             double demod = carg(y * conj(prev)) / M_PI;   /* +/-1 = +/-120 kHz deviation */
             prev = y;
             nmid++;
             dsum += demod;
 
+            /*
+             * Click detection. Below FM threshold the noise occasionally wraps
+             * the phase by 2*pi; that shows up as a huge instantaneous deviation
+             * and almost always coincides with a deep dip in carrier amplitude.
+             * Flag both, then blank a few samples either side (the ramp into a
+             * wrap is already corrupted) by holding the last clean value.
+             */
+            double amp = cabs(y);
+            amp_avg += (amp - amp_avg) * (1.0 / 2400);        /* ~10 ms average */
             int click = fabs(demod) > 100e3 / 120e3;
+            int fade  = amp < 0.25 * amp_avg;
             if (click) clicks++;
+            if (fade) fades++;
+            if (demod_dump) { float fd = (float)demod, fa = (float)amp; fwrite(&fd, 4, 1, demod_dump); fwrite(&fa, 4, 1, demod_dump); }
+            if (click && click_log) fprintf(click_log, "%ld %.3f %.4f\n", nmid, demod, amp / (amp_avg + 1e-12));
+
             if (declick) {
-                if (click) demod = last_good;
-                else last_good = demod;
+                /* delay line of 2*GUARD+1 samples; output the centre one */
+                dl_val[dl_pos] = demod;
+                dl_bad[dl_pos] = click || fade;
+                dl_pos = (dl_pos + 1) % DL;
+                int centre = (dl_pos + GUARD) % DL, bad = 0;
+                for (int k = 0; k < DL; k++) bad |= dl_bad[k];
+                if (bad) { demod = last_good; blanked++; }
+                else     { demod = dl_val[centre]; last_good = demod; }
             }
 
             for (int b = 0; b < NB; b++) { bacc[b] += demod * bph[b]; bph[b] *= bstep[b]; }
@@ -205,6 +287,8 @@ int main(int argc, char **argv)
     fprintf(stderr, "carrier offset from requested: %+.0f Hz\n", dsum / nmid * MID_RATE / 2);
     fprintf(stderr, "quality: pilot-to-noise %.1f dB, threshold clicks %ld (%.0f per second)\n",
             10 * log10(bpow[0] / noise), clicks, clicks / secs);
+    fprintf(stderr, "        carrier fades %ld, samples blanked %ld (%.3f%%)\n",
+            fades, blanked, 100.0 * blanked / nmid);
     fprintf(stderr, "wrote %u samples (%.1f s) at %.0f Hz\n", nout, nout / OUT_RATE, OUT_RATE);
     return 0;
 }
