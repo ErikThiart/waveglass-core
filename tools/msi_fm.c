@@ -2,8 +2,18 @@
  * msi_fm - demodulate wideband FM from a cs16 capture into a WAV file.
  *
  * Expects a capture at 2.4 MS/s. Pipeline:
- *   shift by -offset -> FIR low-pass, /10 to 240 kHz -> quadrature
- *   discriminator -> FIR low-pass 15 kHz, /5 to 48 kHz -> de-emphasis -> WAV
+ *   shift by -offset
+ *   -> FIR anti-alias, /5 to 480 kHz
+ *   -> FIR channel filter (sharp, default +/-100 kHz), /2 to 240 kHz
+ *   -> quadrature discriminator (optional click suppression)
+ *   -> FIR audio low-pass 15 kHz, /5 to 48 kHz -> de-emphasis -> WAV
+ *
+ * Quality report (all measured on the 240 kHz discriminator output):
+ *   pilot-to-noise   19 kHz stereo pilot vs the empty 16-18.5 kHz guard band.
+ *                    The guard band is unaffected by the channel filter width,
+ *                    so this compares settings fairly.
+ *   clicks           samples whose instantaneous deviation exceeds 100 kHz,
+ *                    the signature of operating below FM threshold.
  */
 #include <complex.h>
 #include <math.h>
@@ -18,10 +28,14 @@
 #endif
 
 #define IN_RATE   2400000.0
-#define DEC1      10
-#define MID_RATE  (IN_RATE / DEC1)
-#define DEC2      5
-#define OUT_RATE  (MID_RATE / DEC2)
+#define DEC_A     5
+#define RATE_A    (IN_RATE / DEC_A)    /* 480 kHz */
+#define DEC_B     2
+#define MID_RATE  (RATE_A / DEC_B)     /* 240 kHz */
+#define DEC_C     5
+#define OUT_RATE  (MID_RATE / DEC_C)   /* 48 kHz */
+
+enum { TA = 41, TB = 151, TC = 101 };
 
 static void design_lowpass(double *h, int taps, double cutoff, double rate)
 {
@@ -48,36 +62,79 @@ static void wav_header(FILE *f, uint32_t samples)
     fwrite("data", 1, 4, f); put_le32(f, samples * 2);
 }
 
+/* Complex FIR with a doubled history buffer so the dot product is contiguous. */
+typedef struct { const double *h; int n, pos; double complex *z; } cfir;
+static void cfir_push(cfir *f, double complex x) { f->pos = (f->pos + 1) % f->n; f->z[f->pos] = f->z[f->pos + f->n] = x; }
+static double complex cfir_out(const cfir *f)
+{
+    double complex y = 0;
+    const double complex *z = f->z + f->pos + 1;
+    for (int k = 0; k < f->n; k++) y += z[k] * f->h[k];
+    return y;
+}
+
+typedef struct { const double *h; int n, pos; double *z; } rfir;
+static void rfir_push(rfir *f, double x) { f->pos = (f->pos + 1) % f->n; f->z[f->pos] = f->z[f->pos + f->n] = x; }
+static double rfir_out(const rfir *f)
+{
+    double y = 0;
+    const double *z = f->z + f->pos + 1;
+    for (int k = 0; k < f->n; k++) y += z[k] * f->h[k];
+    return y;
+}
+
+static void usage(const char *p)
+{
+    fprintf(stderr,
+        "usage: %s [options] in.cs16 out.wav\n"
+        "  -o <Hz>   station offset from the capture centre\n"
+        "  -c <Hz>   channel filter cutoff (default 80e3)\n"
+        "  -t <us>   de-emphasis time constant (default 50; use 75 in the Americas)\n"
+        "  -k / -K   click suppression on (default) / off\n", p);
+}
+
 int main(int argc, char **argv)
 {
-    double offset = 0, tau = 50e-6;
-    int opt;
-    while ((opt = getopt(argc, argv, "o:t:")) != -1) {
-        if (opt == 'o') offset = atof(optarg);
-        else if (opt == 't') tau = atof(optarg) * 1e-6;
-        else { fprintf(stderr, "usage: %s [-o offset_hz] [-t deemph_us] in.cs16 out.wav\n", argv[0]); return 1; }
+    double offset = 0, tau = 50e-6, chan_cut = 80e3;
+    int declick = 1, opt;
+    while ((opt = getopt(argc, argv, "o:t:c:kK")) != -1) {
+        switch (opt) {
+        case 'o': offset = atof(optarg); break;
+        case 't': tau = atof(optarg) * 1e-6; break;
+        case 'c': chan_cut = atof(optarg); break;
+        case 'k': declick = 1; break;
+        case 'K': declick = 0; break;
+        default: usage(argv[0]); return 1;
+        }
     }
-    if (argc - optind < 2) { fprintf(stderr, "usage: %s [-o offset_hz] [-t deemph_us] in.cs16 out.wav\n", argv[0]); return 1; }
+    if (argc - optind < 2) { usage(argv[0]); return 1; }
 
     FILE *in = fopen(argv[optind], "rb"), *out = fopen(argv[optind + 1], "wb");
     if (!in || !out) { perror("open"); return 1; }
 
-    enum { T1 = 101, T2 = 101 };
-    double h1[T1], h2[T2];
-    design_lowpass(h1, T1, 100e3, IN_RATE);
-    design_lowpass(h2, T2, 15e3, MID_RATE);
+    static double ha[TA], hb[TB], hc[TC];
+    static double complex za[2 * TA], zb[2 * TB];
+    static double zc[2 * TC];
+    design_lowpass(ha, TA, 200e3, IN_RATE);
+    design_lowpass(hb, TB, chan_cut, RATE_A);
+    design_lowpass(hc, TC, 15e3, MID_RATE);
+    cfir fa = { ha, TA, 0, za }, fb = { hb, TB, 0, zb };
+    rfir fc = { hc, TC, 0, zc };
 
-    double complex hist1[T1] = { 0 };
-    double hist2[T2] = { 0 };
-    int p1 = 0, p2 = 0, c1 = 0, c2 = 0;
+    int ca = 0, cb = 0, cc = 0;
     double complex prev = 1, nco = 1, step = cexp(-2.0 * I * M_PI * offset / IN_RATE);
-    double alpha = 1.0 - exp(-1.0 / (OUT_RATE * tau)), deemph = 0;
+    double alpha = 1.0 - exp(-1.0 / (OUT_RATE * tau)), deemph = 0, last_good = 0;
     uint32_t nout = 0;
-    const double gfreq[3] = { 19000, 17500, 20500 };
-    double complex gacc[3] = { 0 }, gph[3] = { 1, 1, 1 }, gstep[3];
-    long gcount = 0;
-    for (int g = 0; g < 3; g++) gstep[g] = cexp(-2.0 * I * M_PI * gfreq[g] / MID_RATE);
-    long nin = 0;
+    long nin = 0, nmid = 0, clicks = 0;
+    double dsum = 0;
+
+    /* single-bin DFTs over 10 ms blocks: pilot, two pilot references, guard-band noise */
+    enum { NB = 8 };
+    const double bfreq[NB] = { 19000, 17750, 20250, 16000, 16500, 17000, 17500, 18250 };
+    double complex bacc[NB] = { 0 }, bph[NB], bstep[NB];
+    double bpow[NB] = { 0 };
+    long bcount = 0;
+    for (int b = 0; b < NB; b++) { bph[b] = 1; bstep[b] = cexp(-2.0 * I * M_PI * bfreq[b] / MID_RATE); }
 
     wav_header(out, 0);
 
@@ -90,38 +147,45 @@ int main(int argc, char **argv)
             nco *= step;
             if ((++nin & 0xffff) == 0) nco /= cabs(nco);   /* keep the NCO on the unit circle */
 
-            hist1[p1] = x;
-            p1 = (p1 + 1) % T1;
-            if (++c1 < DEC1) continue;
-            c1 = 0;
-
-            double complex y = 0;
-            for (int k = 0; k < T1; k++) y += hist1[(p1 + k) % T1] * h1[k];
+            cfir_push(&fa, x);
+            if (++ca < DEC_A) continue;
+            ca = 0;
+            cfir_push(&fb, cfir_out(&fa));
+            if (++cb < DEC_B) continue;
+            cb = 0;
+            double complex y = cfir_out(&fb);
 
             double demod = carg(y * conj(prev)) / M_PI;   /* +/-1 = +/-120 kHz deviation */
             prev = y;
+            nmid++;
+            dsum += demod;
 
-            /* stereo pilot detector: Goertzel-style correlators at 19 kHz and two references */
-            for (int g = 0; g < 3; g++) {
-                gacc[g] += demod * gph[g];
-                gph[g] *= gstep[g];
+            int click = fabs(demod) > 100e3 / 120e3;
+            if (click) clicks++;
+            if (declick) {
+                if (click) demod = last_good;
+                else last_good = demod;
             }
-            gcount++;
 
-            hist2[p2] = demod;
-            p2 = (p2 + 1) % T2;
-            if (++c2 < DEC2) continue;
-            c2 = 0;
+            for (int b = 0; b < NB; b++) { bacc[b] += demod * bph[b]; bph[b] *= bstep[b]; }
+            if (++bcount == 2400) {
+                for (int b = 0; b < NB; b++) {
+                    bpow[b] += creal(bacc[b]) * creal(bacc[b]) + cimag(bacc[b]) * cimag(bacc[b]);
+                    bacc[b] = 0;
+                    bph[b] /= cabs(bph[b]);
+                }
+                bcount = 0;
+            }
 
-            double a = 0;
-            for (int k = 0; k < T2; k++) a += hist2[(p2 + k) % T2] * h2[k];
-            deemph += alpha * (a - deemph);
+            rfir_push(&fc, demod);
+            if (++cc < DEC_C) continue;
+            cc = 0;
 
+            deemph += alpha * (rfir_out(&fc) - deemph);
             double s = deemph * 1.6 * 32767;   /* 75 kHz deviation -> ~full scale */
             if (s > 32767) s = 32767;
             if (s < -32768) s = -32768;
-            int16_t o = (int16_t)lrint(s);
-            put_le16(out, (uint16_t)o);
+            put_le16(out, (uint16_t)(int16_t)lrint(s));
             nout++;
         }
     }
@@ -130,11 +194,17 @@ int main(int argc, char **argv)
     wav_header(out, nout);
     fclose(out);
     fclose(in);
-    double pdb[3];
-    for (int g = 0; g < 3; g++) pdb[g] = 20 * log10(cabs(gacc[g]) / gcount + 1e-12);
-    fprintf(stderr, "pilot 19 kHz %.1f dB, references 17.5 kHz %.1f dB / 20.5 kHz %.1f dB -> %s\n",
-            pdb[0], pdb[1], pdb[2],
-            pdb[0] - (pdb[1] > pdb[2] ? pdb[1] : pdb[2]) > 10 ? "stereo pilot PRESENT" : "no clear pilot");
+
+    double noise = 0;
+    for (int b = 3; b < NB; b++) noise += bpow[b];
+    noise /= NB - 3;
+    double ref = (bpow[1] + bpow[2]) / 2;
+    double secs = nmid / MID_RATE;
+    fprintf(stderr, "pilot: %.1f dB above neighbours -> %s\n", 10 * log10(bpow[0] / ref),
+            bpow[0] > 10 * ref ? "stereo pilot PRESENT" : "no clear pilot");
+    fprintf(stderr, "carrier offset from requested: %+.0f Hz\n", dsum / nmid * MID_RATE / 2);
+    fprintf(stderr, "quality: pilot-to-noise %.1f dB, threshold clicks %ld (%.0f per second)\n",
+            10 * log10(bpow[0] / noise), clicks, clicks / secs);
     fprintf(stderr, "wrote %u samples (%.1f s) at %.0f Hz\n", nout, nout / OUT_RATE, OUT_RATE);
     return 0;
 }

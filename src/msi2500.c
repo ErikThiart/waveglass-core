@@ -311,7 +311,10 @@ static int set_tuner(msi_dev *d)
     uint32_t reg3 = 0x3 | ((uint32_t)afc << 4);
 
     int r = 0;
-    r |= wreg(d, 0x08, b->reg8);
+    uint32_t reg8 = b->reg8;
+    const char *ov = getenv("MSI_REG8");          /* research override for front-end GPIO word */
+    if (ov) reg8 = (uint32_t)strtoul(ov, NULL, 16);
+    r |= wreg(d, 0x08, reg8);
     r |= tuner_write(d, 0x00000e);
     r |= tuner_write(d, reg3);
     r |= tuner_write(d, reg0);

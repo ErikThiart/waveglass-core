@@ -57,3 +57,60 @@ The measured rate is slightly below nominal because the timer includes start-up 
    - Conclusion: this is a real FM stereo broadcast at 104.9 MHz. That confirms the tuner programming, band switching, ADC clock, IQ unpacking (14-bit) and isochronous streaming end to end. The audio is in `captures/fm1049.wav` (not committed).
 
 **Next.** Measure tuning accuracy against a known carrier. Check the 8/10/12-bit decoders on a real signal, not just for stream integrity. Characterise noise floor against gain. Map the register 8 GPIO bits. Retry bulk mode. Record the antenna. Confirm the brand on the unit.
+
+---
+
+## 2026-12-01 (evening): static in FM audio — diagnosis
+
+**Report.** Erik listened to the first 104.9 MHz clip and heard the station with static-like noise over it.
+
+**1. Objective metrics added to `msi_fm`.** All are measured on the 240 kHz discriminator output.
+- *Pilot-to-noise.* This compares the 19 kHz stereo pilot with the 16–18.5 kHz guard band. The broadcast MPX spectrum leaves that band empty, so anything in it is noise. The channel filter width doesn't affect it, so different settings can be compared fairly. (The first version measured noise at 70–95 kHz, which the channel filter itself attenuates, so that version was biased and has been replaced.)
+- *Threshold clicks.* These are samples whose instantaneous deviation goes above 100 kHz. Bursts of them are the classic sign that an FM receiver is operating below threshold, and they are heard as crackle or "static".
+
+**2. Baseline.** The click rate was 1,300–1,800 per second, and in the spectrum the carrier sits only about 11 dB above the noise floor. That is at or just below the usual ~12 dB FM threshold for this bandwidth, which by itself explains the static.
+
+**3. Gain sweep** (104.9 MHz, 4 s each). The table uses the first version of the metric, which is still valid for comparisons within this sweep.
+
+| Gain (dB) | rms (dBFS) | Pilot-to-noise (dB) | Clicks per second |
+|---|---|---|---|
+| 30 | −39.5 | 15.2 | 1626 |
+| 40 | −30.5 | 17.2 | 1066 |
+| 50 | −35.2 | 17.2 | 1082 |
+| 60 | −27.7 | 17.6 | 929 |
+| 70 | −23.8 | 17.3 | 1096 |
+| 80 | −15.8 | 17.5 | 1089 |
+| 90 | −6.6 (clipping) | 16.9 | 1273 |
+| 102 | −2.4 (clipping) | 16.1 | 1372 |
+
+SNR stays flat to within ±1 dB over 50 dB of gain. The noise therefore enters *together with* the signal, before the tuner's gain stages: it is antenna noise or local interference, not the receiver's own noise figure. More gain cannot fix it. Side observation: rms *drops* from gain 40 to 50, which is the point where the mixer's 19 dB reduction switches off. *Open:* check whether the polarity of the mixer gain-reduction bit is right on this board.
+
+**4. Front-end GPIO sweep (register 8).** We tried 13 values (f380, f180, f580, f480, f780, ff80, f280, fa80, f680, f300, 6280, e380, 7380). Pilot-to-noise stayed at 15.7–16.8 dB and the noise floor at −69.7 to −70.1 dBFS/bin for all of them. On this unit register 8 does not switch anything that matters in the VHF band (either there are no switched filters, or they are wired differently). The env var `MSI_REG8` was added so this can be probed further.
+
+**5. Other stations** (pilot present on all except 105.4):
+
+| Station | Carrier offset | Pilot-to-noise (dB) | Clicks per second |
+|---|---|---|---|
+| 94.5 MHz | −462 Hz | 16.9 | 1494 |
+| 104.9 MHz | −980 Hz | 16.7 | 1316 |
+| 106.6 MHz | +195 Hz | 12.6 | 1766 |
+| 107.5 MHz | −35 Hz | 7.9 | 6762 |
+
+Carrier offsets are all within ±1 kHz, or ≤ 10 ppm at 100 MHz. That is plausible for the 24 MHz crystal and is a first measurement of tuning accuracy. Every station is weak, which again points at the antenna or environment, not the driver.
+
+**6. Demodulator changes** (`tools/msi_fm.c`, all on the same 10 s capture, guard-band metric):
+- The old single-stage 101-tap filter at 2.4 MS/s had a transition band of roughly 130 kHz, so the "100 kHz" channel filter really let through much more noise. We replaced it with two stages: /5 to 480 kHz, then a 151-tap channel filter and /2. That gives a transition band of about 20 kHz.
+
+| Channel cutoff | Pilot-to-noise (dB) | Clicks per second |
+|---|---|---|
+| 120 kHz | 18.8 | 3789 |
+| 100 kHz | 19.7 | 2604 |
+| 90 kHz | 20.3 | 2078 |
+| 80 kHz | 20.7 | 1664 |
+| 70 kHz | 21.1 | 1283 |
+| 60 kHz | 20.9 | 992 |
+| 80 kHz + click suppression | **21.7** | 1664 (detected and held) |
+
+- The new defaults are an 80 kHz cutoff (about 7 dB above the narrowest choice that still passes ±75 kHz deviation plus the main audio energy) and click suppression, which holds the last good discriminator sample through a click. Net result on this capture: **+2.9 dB and 56 % fewer clicks** than a wide filter.
+
+**Conclusion.** The static comes mainly from a weak signal at the antenna: the carrier is about 11 dB above noise, right at FM threshold. Software can claw back a few dB and soften the clicks, but the real fix is RF: a better or higher antenna, and moving the receiver away from the iMac and hub with a USB extension cable. The strong clock spurs (entry 9 above) suggest local interference is part of the problem. *Next:* repeat these measurements with a USB extension cable and a better antenna to separate antenna gain from local interference.
