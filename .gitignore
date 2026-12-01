@@ -1,0 +1,5 @@
+build/
+captures/
+*.cs16
+*.wav
+*.dSYM/
