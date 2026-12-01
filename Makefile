@@ -24,9 +24,10 @@ USB_LIBS   := $(shell pkg-config --libs libusb-1.0)
 
 ARCHFLAGS := $(foreach a,$(ARCHS),-arch $(a))
 WARN      := -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wconversion -Wno-sign-conversion
+# CFLAGS / LDFLAGS from the command line are appended, never replace the essentials
 CFLAGS    ?= -O2 -g
-CFLAGS    += -std=c11 $(WARN) $(ARCHFLAGS) -Iinclude $(USB_CFLAGS)
-LIBCFLAGS := $(CFLAGS) -fPIC -fvisibility=hidden
+ALL_CFLAGS = -std=c11 $(WARN) $(ARCHFLAGS) -Iinclude $(USB_CFLAGS) $(CFLAGS)
+LIBCFLAGS  = $(ALL_CFLAGS) -fPIC -fvisibility=hidden
 LDLIBS    += $(USB_LIBS) -lpthread -lm
 
 BUILD := build
@@ -60,17 +61,17 @@ $(STATIC): $(OBJS)
 	ar rcs $@ $^
 
 $(SHARED): $(OBJS)
-	$(CC) $(ARCHFLAGS) $(SHARED_FLAGS) -o $@ $^ $(LDLIBS)
+	$(CC) $(ARCHFLAGS) $(LDFLAGS) $(SHARED_FLAGS) -o $@ $^ $(LDLIBS)
 	ln -sf $(notdir $@) $(SHARED_LINK)
 
 $(BUILD)/msi_rx: tools/msi_rx.c $(STATIC)
-	$(CC) $(CFLAGS) -o $@ $< $(STATIC) $(LDLIBS)
+	$(CC) $(ALL_CFLAGS) $(LDFLAGS) -o $@ $< $(STATIC) $(LDLIBS)
 
 $(BUILD)/msi_info: tools/msi_info.c | $(BUILD)
-	$(CC) $(CFLAGS) -o $@ $< $(LDLIBS)
+	$(CC) $(ALL_CFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS)
 
 $(BUILD)/msi_psd $(BUILD)/msi_fm $(BUILD)/msi_glitch: $(BUILD)/%: tools/%.c | $(BUILD)
-	$(CC) $(CFLAGS) -Wno-conversion -Wno-shadow -o $@ $< -lm
+	$(CC) $(ALL_CFLAGS) -Wno-conversion -Wno-shadow $(LDFLAGS) -o $@ $< -lm
 
 $(BUILD)/libmsi2500.pc: libmsi2500.pc.in include/msi2500.h | $(BUILD)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@LIBDIR@|$(LIBDIR)|' -e 's|@INCDIR@|$(INCDIR)|' \
@@ -87,7 +88,7 @@ $(BUILD)/test_api: tests/test_api.c $(SRCS) src/core.h include/msi2500.h | $(BUI
 	$(CC) -std=c11 -Wall -Wextra -O1 -g $(SAN) -Iinclude $(USB_CFLAGS) -o $@ tests/test_api.c $(SRCS) $(LDLIBS)
 
 $(BUILD)/test_hw: tests/test_hw.c $(STATIC)
-	$(CC) $(CFLAGS) -Wno-conversion -o $@ $< $(STATIC) $(LDLIBS)
+	$(CC) $(ALL_CFLAGS) -Wno-conversion $(LDFLAGS) -o $@ $< $(STATIC) $(LDLIBS)
 
 test: $(BUILD)/test_core $(BUILD)/test_api
 	$(BUILD)/test_core
