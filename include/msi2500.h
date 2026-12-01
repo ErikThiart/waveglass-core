@@ -190,6 +190,14 @@ MSI_API int          msi_get_gain(msi_dev *dev);
 
 MSI_API int          msi_set_transfer(msi_dev *dev, msi_xfer_t mode);
 
+/**
+ * Absolute frequencies (Hz) of 24 MHz reference harmonics inside the current
+ * passband. The MSi001/MSi2500 boards tested leak these into their own
+ * front end at up to -18 dBFS (gain 50); applications may notch them.
+ * Returns the number found, filling up to max entries of freqs.
+ */
+MSI_API int          msi_get_reference_spurs(msi_dev *dev, double *freqs, int max);
+
 /* ---- streaming ---------------------------------------------------------- */
 
 /** Start streaming; samples go to cb on the library's USB thread. */

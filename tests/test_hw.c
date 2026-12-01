@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Erik Thiart
+#define _DEFAULT_SOURCE   /* usleep, getopt, clock_gettime with -std=c11 on glibc */
 /*
  * Hardware integration tests. Needs one receiver attached.
  *
@@ -88,8 +89,11 @@ int main(void)
     printf("libmsi2500 %s hardware tests, %d receiver(s)\n", msi_version(), n);
     if (n < 1) { fprintf(stderr, "no receiver attached\n"); return 2; }
 
+    int only_unplug = getenv("MSI_ONLY_UNPLUG") != NULL;
+    int only_soak = getenv("MSI_ONLY_SOAK") != NULL;
     msi_device_info_t list[4];
     msi_list_devices(list, 4);
+    if (!only_unplug && !only_soak) {
     printf("[1] open by path %s\n", list[0].path);
     {
         msi_dev *d = NULL;
@@ -109,11 +113,13 @@ int main(void)
         CHECK(after < before + 2048, "RSS grew by %zu kB over 30 cycles", after - before);
     }
 
+    }
     msi_dev *d = open_dev();
     if (!d) return 1;
     msi_set_event_callback(d, event_cb, NULL);
     msi_set_frequency(d, 100000000);
     msi_set_gain(d, 50);
+    if (!only_unplug && !only_soak) {
 
     printf("[3] streaming at every wire format (5 s each)\n");
     stream_check(d, 2048000, 5, 0.005);
@@ -184,6 +190,7 @@ int main(void)
         msi_stop_rx(d);
     }
 
+    }
     const char *soak = getenv("MSI_SOAK_MIN");
     if (soak && atoi(soak) > 0) {
         int mins = atoi(soak);
@@ -214,13 +221,19 @@ int main(void)
         CHECK(rss_kb() < rss0 + 4096, "soak RSS growth");
     }
 
-    if (getenv("MSI_UNPLUG")) {
-        printf("[8] unplug: start streaming, then UNPLUG the receiver within 30 s\n");
+    if (getenv("MSI_UNPLUG") || only_unplug) {
+        double wait = getenv("MSI_UNPLUG_WAIT") ? atof(getenv("MSI_UNPLUG_WAIT")) : 30;
+        printf("[8] unplug: start streaming, then UNPLUG the receiver within %.0f s\n", wait);
+        fflush(stdout);
         ev_disconnected = 0;
         got = 0;
         CHECK(msi_start_rx(d, count_cb, NULL) == MSI_OK, "start");
         double t0 = now_s();
-        while (msi_get_state(d) != MSI_STATE_DISCONNECTED && now_s() - t0 < 30) usleep(50000);
+        while (msi_get_state(d) != MSI_STATE_DISCONNECTED && now_s() - t0 < wait) usleep(50000);
+        msi_stats_t st;
+        msi_get_stats(d, &st);
+        printf("    streamed %llu samples before the unplug (lost %llu)\n",
+               (unsigned long long)st.samples, (unsigned long long)st.samples_lost);
         printf("    state %d, disconnect events %d, after %.1f s\n", msi_get_state(d), ev_disconnected, now_s() - t0);
         CHECK(msi_get_state(d) == MSI_STATE_DISCONNECTED && ev_disconnected == 1, "disconnect detected");
         CHECK(msi_stop_rx(d) == MSI_OK, "stop after unplug");

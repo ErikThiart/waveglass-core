@@ -2,9 +2,9 @@
 
 An independent userspace driver for USB software-defined radio receivers built on the Mirics **MSi2500** USB bridge and **MSi001** tuner (USB ID `1df7:2500`). That covers the original SDRplay RSP1 and the many "MSI.SDR" clones. It uses libusb, so on macOS it needs no kernel extension.
 
-**Status: early development.** Streaming, tuning and gain all work on real hardware, and FM broadcast reception has been verified.
+**Status: 0.9.0, a release candidate for a stable 1.0 API.** It is tested on real hardware with zero sample loss at every rate up to 12 MS/s, automatic recovery from stalls and unplugs, and CI on macOS (Apple Silicon and Intel) and Linux.
 
-## What works
+## Features
 
 - Device discovery, open and close
 - ADC sample rates from 1.3 to 12.096 MS/s, in 14-, 12-, 10+2- and 8-bit wire formats (picked automatically from the rate)
@@ -12,14 +12,23 @@ An independent userspace driver for USB software-defined radio receivers built o
 - IF filter bandwidth from 200 kHz to 8 MHz
 - Gain from 0 to 102 dB (LNA, mixer and baseband gain reduction)
 - Isochronous streaming with sample-gap detection, delivered as interleaved int16 I/Q
+- Crystal (ppm) calibration of tuning and sample rate, measured from any FM stereo station
+- Several receivers at once, addressed by USB port path
+- Stall watchdog with automatic restart, unplug detection, and USB reset recovery
+- Thread-safe API, shared and static libraries, pkg-config, and universal macOS binaries
 
 ## Build
 
-You need libusb and pkg-config (`brew install libusb pkg-config`).
+You need libusb and pkg-config (`brew install libusb pkg-config` on macOS, `apt install libusb-1.0-0-dev pkg-config` on Debian/Ubuntu).
 
 ```bash
-make
+make              # libraries and tools in build/
+make test         # unit and API tests (no hardware needed)
+make hwtest       # hardware integration tests (receiver attached)
+sudo make install # headers, libraries, pkg-config file and tools under /usr/local
 ```
+
+The full API guide is in [`docs/API.md`](docs/API.md).
 
 ## Tools
 
@@ -28,7 +37,8 @@ make
 | `build/msi_info` | Dump the device's USB descriptors (read-only) |
 | `build/msi_rx` | Capture I/Q to a file (raw complex int16) and report stream health |
 | `build/msi_psd` | Averaged spectrum of a capture: peaks, an ASCII plot and CSV |
-| `build/msi_fm` | Demodulate wideband FM from a 2.4 MS/s capture to WAV |
+| `build/msi_fm` | Demodulate wideband FM from a 2.4 MS/s capture to WAV; also measures crystal error from the stereo pilot |
+| `build/msi_glitch` | Check a capture for unpacking or sample-drop artifacts |
 
 Example: record and listen to an FM station at 104.9 MHz.
 

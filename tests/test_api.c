@@ -45,6 +45,7 @@ int main(void)
     CHECK(msi_get_device_info(NULL, &info) == MSI_ERR_ARG, "NULL get_device_info");
     CHECK(msi_get_sample_rate(NULL) == 0 && msi_get_frequency(NULL) == 0 && msi_get_gain(NULL) == 0, "NULL getters");
     CHECK(msi_get_state(NULL) == MSI_STATE_IDLE, "NULL state");
+    CHECK(msi_get_reference_spurs(NULL, NULL, 0) == MSI_ERR_ARG, "NULL get_reference_spurs");
     msi_get_stats(NULL, &st);
     msi_set_event_callback(NULL, NULL, NULL);
     msi_close(NULL);

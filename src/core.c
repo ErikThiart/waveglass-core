@@ -214,6 +214,19 @@ void msi_core_gain_split(int gain, int *lna, int *mix, int *bb)
     *lna = l; *mix = m; *bb = gr;
 }
 
+int msi_core_reference_spurs(double center, double rate, double fref, double *out, int max)
+{
+    if (rate <= 0 || fref <= 0) return 0;
+    double lo = center - rate / 2, hi = center + rate / 2;
+    int n = 0;
+    for (long k = (long)ceil(lo / fref); (double)k * fref <= hi; k++) {
+        if (k < 1) continue;
+        if (out && n < max) out[n] = (double)k * fref;
+        n++;
+    }
+    return n;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Sample unpacking                                                           */
 

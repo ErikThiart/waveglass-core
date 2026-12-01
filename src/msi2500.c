@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Erik Thiart
+#define _DEFAULT_SOURCE   /* usleep, getopt, clock_gettime with -std=c11 on glibc */
 /*
  * libmsi2500: USB layer.
  *
@@ -774,6 +775,15 @@ int msi_set_gain(msi_dev *d, int gain)
 int msi_get_gain(msi_dev *d)
 {
     return d ? 102 - d->bb_gr - 19 * d->mixer_gr - 24 * d->lna_gr : 0;
+}
+
+int msi_get_reference_spurs(msi_dev *d, double *freqs, int max)
+{
+    if (!d || max < 0) return MSI_ERR_ARG;
+    pthread_mutex_lock(&d->lock);
+    int n = msi_core_reference_spurs(d->actual_freq, d->actual_rate, fref(d), freqs, max);
+    pthread_mutex_unlock(&d->lock);
+    return n;
 }
 
 int msi_set_transfer(msi_dev *d, msi_xfer_t mode)

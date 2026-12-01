@@ -1,0 +1,131 @@
+# libmsi2500 API reference
+
+This covers version 0.9.0. The header [`include/msi2500.h`](../include/msi2500.h) is the authoritative contract. This page explains how to use it.
+
+## Concepts
+
+- **Handle.** `msi_dev *` is opaque. Each handle owns its own libusb context and one USB thread while streaming, so handles for different receivers are fully independent.
+- **Samples.** The receive callback gets interleaved signed 16-bit I/Q (`I0, Q0, I1, Q1, …`), left-justified to full scale (±32767) whatever wire format is in use. The pointer is valid only for the duration of the call.
+- **Threads.** Every function is thread-safe. Callbacks run on the library's USB thread. Keep them short (copy into a ring buffer and process elsewhere), and never call `msi_stop_rx()` or `msi_close()` for the same device from inside a callback.
+- **Errors.** Functions return `MSI_OK` (0) or a negative `MSI_ERR_*` code. `msi_strerror()` gives the text.
+
+## Minimal receiver
+
+```c
+#include <msi2500.h>
+#include <stdio.h>
+#include <unistd.h>
+
+static void on_iq(const int16_t *iq, size_t n, void *ctx)
+{
+    fwrite(iq, 4, n, (FILE *)ctx);          /* n complex samples, 4 bytes each */
+}
+
+int main(void)
+{
+    msi_dev *dev;
+    int r = msi_open(&dev, 0);
+    if (r) { fprintf(stderr, "%s\n", msi_strerror(r)); return 1; }
+
+    msi_set_sample_rate(dev, 2400000);
+    msi_set_frequency(dev, 104900000);
+    msi_set_gain(dev, 60);
+    msi_set_ppm(dev, 1.35);                 /* from calibration, see below */
+
+    FILE *out = fopen("capture.cs16", "wb");
+    msi_start_rx(dev, on_iq, out);
+    sleep(10);
+    msi_stop_rx(dev);
+    fclose(out);
+    msi_close(dev);
+    return 0;
+}
+```
+
+Build it with `cc app.c $(pkg-config --cflags --libs libmsi2500 libusb-1.0)`.
+
+## Discovery and opening
+
+| Function | Notes |
+|---|---|
+| `msi_device_count()` | Number of attached `1df7:2500` receivers. |
+| `msi_list_devices(list, max)` | Fills `msi_device_info_t` entries and returns the total found. `path` is the USB topology (`bus-port.port`). It stays the same across replugs into the same port, so use it to tell several receivers apart. |
+| `msi_open(&dev, index)` | Opens by position in the list. |
+| `msi_open_path(&dev, path)` | Opens by topology path. Use this when several receivers are attached. |
+| `msi_close(dev)` | Stops streaming, puts the tuner and ADC to sleep, and frees the handle. Safe after an unplug. |
+
+Opening checks that the device answers a control request. If the control endpoint is wedged, the library resets the device and tries once more before returning `MSI_ERR_USB`. `MSI_ERR_ACCESS` means another process holds the device, or (on Linux) you need a udev rule.
+
+## Configuration
+
+| Setter | Range | While streaming |
+|---|---|---|
+| `msi_set_sample_rate` | 1.3–12.096 MS/s | `MSI_ERR_BUSY` |
+| `msi_set_format` | `MSI_FMT_AUTO`, `14BIT`, `12BIT`, `10BIT`, `8BIT` | `MSI_ERR_BUSY` |
+| `msi_set_transfer` | `MSI_XFER_ISOC` (default), `MSI_XFER_BULK` (experimental, see below) | `MSI_ERR_BUSY` |
+| `msi_set_frequency` | 100 kHz–2 GHz | live |
+| `msi_set_bandwidth` | 0 (auto) or 200 kHz–8 MHz, rounded up to 200k / 300k / 600k / 1.536M / 5M / 6M / 7M / 8M | live |
+| `msi_set_gain` | 0–102 dB total | live |
+| `msi_set_gain_reduction` | LNA on/off (24 dB), mixer on/off (19 dB), baseband 0–59 dB | live |
+| `msi_set_ppm` | ±200 ppm | tuning is live; sample rate applies at the next start |
+
+`AUTO` format picks the deepest format the rate allows: 14-bit up to 6.048 MS/s, 12-bit up to 8.064, 10+2-bit up to 9.216, and 8-bit up to 12.096.
+
+The `msi_get_actual_*` getters return what the synthesizers really produce. Tuning resolution is below 1 Hz up to 960 MHz and about 4 Hz in L-band. Sample-rate resolution is below 1 Hz.
+
+## Calibration
+
+The 24 MHz crystal sets both tuning and sample rate, so one ppm figure corrects both. To measure it, record an FM stereo station and let `msi_fm` time the 19 kHz pilot, which every transmitter locks exactly:
+
+```bash
+msi_rx -f 104.6e6 -s 2.4e6 -g 60 -n 48e6 -o cal.cs16
+msi_fm -o 300e3 cal.cs16 /dev/null      # prints "sample clock error +1.35 ppm"
+```
+
+Pass that number to `msi_set_ppm()`. Over 20 s the method repeats to about ±0.3 ppm.
+
+## Streaming, states and recovery
+
+```
+IDLE --start--> STREAMING --stall--> RECOVERING --data--> STREAMING
+                    |                    |  (max restarts)
+                    |                    v
+                    |                  FAILED --stop--> IDLE
+                    +--unplug--> DISCONNECTED (only msi_close is useful)
+```
+
+- **Warm-up.** Delivery starts once the device's sample counter has run contiguously for 32 blocks, which takes a few milliseconds. A stream therefore never begins with a discontinuity. Counted in `stats.startup_blocks`.
+- **Stall watchdog.** If no samples arrive for `timeout_ms` (default 1000), the library stops and restarts the stream itself, up to `max_restarts` (default 5) times in a row, then moves to `FAILED`. Configure it with `msi_set_watchdog()`.
+- **Events.** `msi_set_event_callback()` reports `MSI_EVENT_STALL`, `RECOVERED`, `FAILED` and `DISCONNECTED`.
+- **Unplug.** Detected within one transfer completion, typically under 100 ms. `msi_stop_rx()` and `msi_close()` stay safe afterwards, and `msi_start_rx()` returns `MSI_ERR_NO_DEVICE`.
+
+### Statistics (`msi_get_stats`, reset at each start)
+
+| Field | Meaning |
+|---|---|
+| `samples` | complex samples delivered |
+| `samples_lost`, `gap_events` | missing samples detected from the device's own counter |
+| `usb_errors` | failed isochronous packets or transfers |
+| `resyncs` | the device restarted its counter mid-stream |
+| `stale_blocks` | blocks dropped that were left over from the previous run |
+| `startup_blocks` | blocks held back during warm-up |
+| `stalls`, `restarts` | watchdog activity |
+
+## Interference
+
+The boards tested leak harmonics of their own 24 MHz reference into the antenna input. These show up as strong carriers at 96, 120, 144, 168, 192, 216, 240 and 480 MHz. `msi_get_reference_spurs()` lists those inside the current passband so an application can notch them.
+
+## Environment variables (diagnostics)
+
+| Variable | Effect |
+|---|---|
+| `MSI_DEBUG=1` | Log events, restarts and USB errors to stderr. `2` also logs sample-counter gaps. |
+| `MSI_RT=0` | Do not request real-time scheduling for the USB thread. |
+| `MSI_ISO_PACKETS`, `MSI_NUM_XFERS` | Isochronous queue geometry (default 16 × 128, about 256 ms). |
+| `MSI_REG8`, `MSI_ALT`, `MSI_EXTRA_REGS` | Research hooks for protocol work. Not for production use. |
+
+## Platform notes
+
+- **macOS.** No driver install is needed. The USB thread asks for the time-constraint (real-time) scheduling class, which kept a 12 MS/s stream intact at a load average of 30–40.
+- **Linux.** The in-tree `msi2500` kernel module is detached automatically. Non-root access needs a udev rule such as `SUBSYSTEM=="usb", ATTRS{idVendor}=="1df7", ATTRS{idProduct}=="2500", MODE="0660", GROUP="plugdev"`. Real-time scheduling needs `CAP_SYS_NICE`; without it the library continues at normal priority.
+- **Bulk mode.** The device advertises a bulk alternate setting (3), but none of the units tested ever sent data on it, so the watchdog reports `FAILED`. Use isochronous transfers.

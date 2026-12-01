@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Erik Thiart
+#define _DEFAULT_SOURCE   /* usleep, getopt, clock_gettime with -std=c11 on glibc */
 /*
  * msi_psd - averaged power spectrum of a cs16 capture.
  *

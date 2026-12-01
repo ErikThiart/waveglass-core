@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Erik Thiart
+#define _DEFAULT_SOURCE   /* usleep, getopt, clock_gettime with -std=c11 on glibc */
 /*
  * msi_fm - demodulate wideband FM from a cs16 capture into a WAV file.
  *
@@ -171,6 +172,9 @@ int main(int argc, char **argv)
     double complex bacc[NB] = { 0 }, bph[NB], bstep[NB];
     double bpow[NB] = { 0 };
     long bcount = 0;
+    enum { MAXPH = 100000 };
+    static double ph[MAXPH], pw[MAXPH];
+    long nph = 0;
     for (int b = 0; b < NB; b++) { bph[b] = 1; bstep[b] = cexp(-2.0 * I * M_PI * bfreq[b] / MID_RATE); }
 
     wav_header(out, 0);
@@ -253,6 +257,8 @@ int main(int argc, char **argv)
 
             for (int b = 0; b < NB; b++) { bacc[b] += demod * bph[b]; bph[b] *= bstep[b]; }
             if (++bcount == 2400) {
+                /* pilot phase per 10 ms block, for a frequency estimate */
+                if (nph < MAXPH) { ph[nph] = carg(bacc[0]); pw[nph] = cabs(bacc[0]); nph++; }
                 for (int b = 0; b < NB; b++) {
                     bpow[b] += creal(bacc[b]) * creal(bacc[b]) + cimag(bacc[b]) * cimag(bacc[b]);
                     bacc[b] = 0;
@@ -286,6 +292,30 @@ int main(int argc, char **argv)
     double secs = nmid / MID_RATE;
     fprintf(stderr, "pilot: %.1f dB above neighbours -> %s\n", 10 * log10(bpow[0] / ref),
             bpow[0] > 10 * ref ? "stereo pilot PRESENT" : "no clear pilot");
+    if (nph > 100) {
+        /*
+         * The stereo pilot is locked to 19 kHz at the transmitter, so its
+         * apparent frequency measures our sample clock: a clock that runs
+         * fast by e makes the pilot read 19 kHz x (1 - e).
+         */
+        double unwrapped = ph[0], sx = 0, sy = 0, sxx = 0, sxy = 0;
+        for (long k = 0; k < nph; k++) {
+            if (k) {
+                double dd = ph[k] - ph[k - 1];
+                while (dd > M_PI) dd -= 2 * M_PI;
+                while (dd < -M_PI) dd += 2 * M_PI;
+                unwrapped += dd;
+            }
+            double t = k * 0.01;
+            sx += t; sy += unwrapped; sxx += t * t; sxy += t * unwrapped;
+        }
+        double slope = (nph * sxy - sx * sy) / (nph * sxx - sx * sx);   /* rad/s */
+        /* correlator mixes with exp(-j w t): residual phase grows at +2 pi df */
+        double df = slope / (2 * M_PI);
+        double ppm = -df / 19000.0 * 1e6;
+        fprintf(stderr, "pilot frequency %.4f Hz -> sample clock error %+.2f ppm (over %.1f s)\n",
+                19000.0 + df, ppm, nph * 0.01);
+    }
     fprintf(stderr, "carrier offset from requested: %+.0f Hz\n", dsum / nmid * MID_RATE / 2);
     fprintf(stderr, "quality: pilot-to-noise %.1f dB, threshold clicks %ld (%.0f per second)\n",
             10 * log10(bpow[0] / noise), clicks, clicks / secs);

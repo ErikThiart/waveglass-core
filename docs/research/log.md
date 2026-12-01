@@ -158,3 +158,71 @@ The default chain (80 kHz filter, CMA at 15 taps / 5e-4, click blanking) gives 2
 **Conclusion.** The remaining pops are RF-limited (a weak indoor signal whose quality varies over time), not a driver defect. The cheapest next improvement is the antenna: a simple dipole of two 75 cm wires, vertical and near a window, or the supplied whip fully extended and placed high. A 12 dB gain there would push the station well above FM threshold.
 
 **Ideas for the paper and the app.** The CMA equalizer, fade-aware click blanking and a stereo decoder are worth carrying into the product. A proper measurement of the clock harmonic radiated by the host, as a function of distance, would make a good figure.
+
+---
+
+## 2026-12-01 (night): production hardening, 0.9.0
+
+**1. Bulk transfer mode (alt setting 3) does not work on this unit.**
+- Configuring the chip before or after selecting alt 3 makes no difference, and neither does clearing the endpoint halt.
+- libusb debug output shows each 16 KiB bulk read ending with macOS kernel status `0xE0004051` (kIOUSBTransactionTimeout). The device never answers IN tokens on the bulk pipe.
+- We swept alternative values for init registers 0x00, 0x02 and 0x05 (`MSI_EXTRA_REGS`). None enabled bulk data. Writing 0x00000d to register 5 wedged the control endpoint, and the unit then dropped off the bus until it was physically replugged. That incident is what motivated the USB reset recovery added to `msi_open`.
+- Alt 2 (single 1024-byte isochronous packets) also gives no data with the standard sequence. *Open:* both may need an unknown mode bit. libmirisdr uses bulk only on Windows, so some firmware variants must support it.
+
+**2. "Transaction not sent" drops under host load.** After the receiver was moved, 6–12 MS/s runs lost whole isochronous transfers: one transfer at a time (exactly 64 µframes × 3 blocks × 504 pairs = 96,768 samples at 12 MS/s), with transfer status `LIBUSB_TRANSFER_ERROR` and kernel status `0xE000400E`. The host load average was 30–42 at the time (XProtect scan, Time Machine, browser). The previous driver build failed the same way, so this was environmental, not a regression. Mitigations, each measured with 2 × 10 s runs at 12 MS/s:
+
+| USB thread | Transfer geometry | Transfers lost per 10 s |
+|---|---|---|
+| default | 64 × 8 ms × 32 queued | 5–10 |
+| default | 16 × 2 ms × 128 queued | 5–6 |
+| QoS user-interactive | 16 × 128 | 3–4 |
+| **Mach time-constraint (real-time) policy** | **16 × 128** | **0–1** |
+
+The new defaults are a real-time USB thread with 2 ms transfers, so a missed transfer now costs 2 ms instead of 8. At load average 30, a 20 s run at 12 MS/s lost one 2 ms transfer (0.01 %). 6 MS/s and 2.4 MS/s lost nothing.
+
+**3. Restart gap on macOS.** When the same process stops and restarts a stream, the first block or two arrive and are then followed by a jump almost exactly as long as the queued isochronous time: about 200 ms with 256 ms queued, about 23 ms with 64 ms queued. The first start in a process does not show it. Clearing the endpoint halt and changing the configuration order did not help. Most likely libusb's darwin backend keeps the next scheduled frame number per pipe across cancellation. *Fix:* a warm-up in the core. Delivery starts only after 32 back-to-back blocks, and a jump during warm-up restarts the count instead of being reported as loss. Back-to-back runs (2.048 → 6 → 2.048 → 12 MS/s) went from 0.3–2.5 M samples "lost" each to 0. The cost is a stream that starts up to about 200 ms later on restarts.
+
+**4. Crystal calibration from the FM stereo pilot.** The pilot is locked to exactly 19 kHz at the transmitter. If our ADC clock runs fast by ε, the pilot reads 19 kHz × (1 − ε). `msi_fm` now fits a line to the unwrapped pilot phase over 10 ms blocks.
+
+| Run | ppm applied | Pilot reads | Clock error |
+|---|---|---|---|
+| 1 | 0 | 18999.9751 Hz | +1.31 ppm |
+| 2 | 0 | 18999.9734 Hz | +1.40 ppm |
+| 3 | +1.35 | 19000.0059 Hz | −0.31 ppm (residual) |
+| 4 | −5.00 | 18999.8847 Hz | +6.07 ppm (expected +6.35) |
+
+The crystal is **+1.35 ppm** with a repeatability of about ±0.3 ppm over 20 s. As a cross-check, the FM carrier offset moved by 655 Hz between runs 3 and 4, against 667 Hz predicted (6.35 ppm × 104.9 MHz). So one ppm figure corrects tuning and sample rate together, as the shared-reference design implies.
+
+**5. Reference spurs: the receiver's own 24 MHz harmonics.** Tone level next to each frequency (radio away from the iMac, 2.048 MS/s, ±600 Hz window, dBFS):
+
+| Frequency | Gain 20 | Gain 50 | Gain 80 | Multiple of 24 MHz? |
+|---|---|---|---|---|
+| 92 MHz | floor | −72.7 | −43.3 | no |
+| **96 MHz** | **−47.6** | **−18.5** | **0 (clips)** | 4× |
+| 100 MHz | floor | −76.6 | −46.6 | no |
+| 104 MHz | −95.6 | −70.9 | −39.3 | no |
+| **120 MHz** | **−55.7** | **−25.7** | **+0.5 (clips)** | 5× |
+| 144 MHz | −64.1 | −36.8 | −6.8 | 6× |
+| 168 MHz | −68.2 | −40.4 | −10.3 | 7× |
+| 192 MHz | −68.9 | −48.4 | −18.4 | 8× |
+| 216 MHz | −69.8 | −43.0 | −12.9 | 9× |
+| 240 MHz | −72.4 | −46.0 | −16.0 | 10× |
+| 288 MHz | floor | floor | −65.1 | 12× (weak) |
+| 336 MHz | floor | −90.2 | −60.6 | 14× (weak) |
+| 480 MHz | −58.5 | −46.9 | −16.9 | 20× |
+| 960 MHz | floor | −86.5 | −56.8 | 40× |
+
+- The 24 MHz harmonics are 30–80 dB above the floor. They rise 1:1 with RF gain, so they enter at or before the LNA.
+- The 96 MHz line is the same level as when the radio sat next to the iMac (−17 dBFS). It is the receiver's own reference leaking into its front end, not the computer. The 104 MHz line that disappeared on moving (entry of 2026-12-01 late) was the iMac's.
+- 288 and 336 MHz are far weaker than their neighbours, which suggests the coupling path has a strong frequency dependence.
+- *Mitigation:* this is hardware (shielding or layout). The driver now offers `msi_get_reference_spurs()` so applications can notch these lines. A paper figure could pair this table with a shielding experiment.
+
+**6. Unplug test.** We streamed at 2.048 MS/s and Erik pulled the cable. The driver delivered 35.7 M samples with 0 lost up to the unplug, reached `DISCONNECTED` with exactly one event, then `msi_stop_rx` returned OK and `msi_start_rx` returned `MSI_ERR_NO_DEVICE`. Both the process and the device survived, and the receiver re-enumerated normally on replug.
+
+**7. Hardware suite (`make hwtest`)**, with 81 checks all passing:
+- open by path
+- 30 open/close cycles with RSS change within allocator noise (7152 → 7536 kB)
+- 5 s at each format with 0 % loss: 2.048, 6, 8, 9 and 12 MS/s
+- 200 live retune, gain and bandwidth changes at 2.8–6 ms each with zero errors
+- 25 start/stop cycles
+- watchdog: bulk mode stalls, restarts twice, then reports `FAILED`, and isochronous streaming works again straight after

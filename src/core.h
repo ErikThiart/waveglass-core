@@ -65,6 +65,14 @@ int  msi_core_tuner_regs(uint64_t freq, uint32_t bw_req, uint32_t rate, double f
 uint32_t msi_core_gain_reg(const msi_band_t *band, int lna_gr, int mixer_gr, int bb_gr);
 void msi_core_gain_split(int gain_db, int *lna_gr, int *mixer_gr, int *bb_gr);
 
+/*
+ * Harmonics of the 24 MHz reference that fall inside [center - rate/2,
+ * center + rate/2]. The receiver leaks them into its own front end
+ * (docs/research/log.md); applications can notch them. Returns the count
+ * found, filling up to max entries.
+ */
+int msi_core_reference_spurs(double center, double rate, double fref, double *out, int max);
+
 /* ---- stream -------------------------------------------------------------- */
 /*
  * Blocks that must arrive back to back before samples are delivered. The

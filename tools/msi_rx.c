@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Erik Thiart
+#define _DEFAULT_SOURCE   /* usleep, getopt, clock_gettime with -std=c11 on glibc */
 /*
  * msi_rx - capture IQ from an MSi2500 receiver to a file.
  *

@@ -1,3 +1,34 @@
 # Changelog
 
-## Unreleased
+This project uses [semantic versioning](https://semver.org). The public API is the contents of `include/msi2500.h`.
+
+## 0.9.0 (2026-12-01)
+
+The first versioned release, and a release candidate for a stable 1.0 API.
+
+### Added
+- Pure core (`src/core.c`) holding the synthesizer maths, band plan, gain mapping and all four sample unpackers. It is unit tested with 6,800+ checks under AddressSanitizer and UBSan.
+- `msi_list_devices`, `msi_open_path` and `msi_get_device_info`, so several receivers can be told apart by their USB topology path.
+- `msi_set_ppm` corrects both tuning and sample rate for crystal error. `msi_get_actual_frequency` and `msi_get_actual_sample_rate` report what the hardware really produces.
+- State machine (`msi_get_state`), event callback and stall watchdog with automatic stream restart (`msi_set_watchdog`).
+- Unplug detection: `MSI_STATE_DISCONNECTED`, `MSI_EVENT_DISCONNECTED` and `MSI_ERR_NO_DEVICE`.
+- USB reset recovery when the control endpoint is wedged at open.
+- `msi_get_reference_spurs` lists the receiver's own 24 MHz harmonics inside the passband.
+- `msi_version`, version macros, symbol visibility, shared and static libraries, pkg-config file, `make install` and `make dist`, and universal (arm64 + x86_64) macOS builds.
+- CI on macOS Apple Silicon, macOS Intel, Linux x86_64 and Linux arm64, plus a universal macOS package on tags.
+- Hardware integration suite (`make hwtest`), including soak and unplug modes.
+- Error codes `MSI_ERR_NO_DEVICE`, `MSI_ERR_ACCESS` and `MSI_ERR_UNSUPPORTED`.
+
+### Changed
+- Statistics are now per run, reset by `msi_start_rx`, with new `stale_blocks`, `startup_blocks`, `stalls` and `restarts` fields.
+- Delivery waits until the device's sample counter runs contiguously, so streams never start with a discontinuity.
+- The USB thread requests real-time scheduling, and isochronous transfers are now 2 ms (128 queued). Together these cut drops under heavy host load about fourfold.
+- The chip is configured while the interface is idle, before the streaming alternate setting is selected.
+- `msi_stop_rx` can be called in any state and returns `MSI_OK` when not streaming.
+- `msi_get_frequency` returns the requested frequency. The synthesized value moved to `msi_get_actual_frequency`.
+
+### Known issues
+- Bulk transfer mode delivers no data on the units tested. Isochronous transfers (the default) are unaffected.
+
+## 0.1.0 (2026-12-01)
+- First working driver: tuning, gain, all sample formats, isochronous streaming, and capture and analysis tools.
