@@ -1,36 +1,127 @@
+# libmsi2500 build
+#
+#   make                 library (static + shared) and tools
+#   make test            unit tests (no hardware), with AddressSanitizer + UBSan
+#   make hwtest          hardware integration tests (needs a receiver attached)
+#   make install         install to $(PREFIX) (default /usr/local)
+#   make dist            release tarball in dist/
+#   make ARCHS="arm64 x86_64"   universal binaries on macOS (needs universal libusb)
+
+VERSION := $(shell sed -n 's/^\#define MSI2500_VERSION *"\(.*\)"/\1/p' include/msi2500.h)
+MAJOR   := $(word 1,$(subst ., ,$(VERSION)))
+MINOR   := $(word 2,$(subst ., ,$(VERSION)))
+
+PREFIX  ?= /usr/local
+LIBDIR  ?= $(PREFIX)/lib
+INCDIR  ?= $(PREFIX)/include
+BINDIR  ?= $(PREFIX)/bin
+DESTDIR ?=
+
 CC      ?= cc
-CFLAGS  ?= -O2 -g
-CFLAGS  += -std=c11 -Wall -Wextra -Wpedantic -Iinclude $(shell pkg-config --cflags libusb-1.0)
-LDLIBS  += $(shell pkg-config --libs libusb-1.0) -lpthread
+OS      := $(shell uname -s)
+USB_CFLAGS := $(shell pkg-config --cflags libusb-1.0)
+USB_LIBS   := $(shell pkg-config --libs libusb-1.0)
 
-BUILD   := build
-LIB     := $(BUILD)/libmsi2500.a
-TOOLS   := $(BUILD)/msi_info $(BUILD)/msi_rx $(BUILD)/msi_psd $(BUILD)/msi_fm
+ARCHFLAGS := $(foreach a,$(ARCHS),-arch $(a))
+WARN      := -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Wconversion -Wno-sign-conversion
+CFLAGS    ?= -O2 -g
+CFLAGS    += -std=c11 $(WARN) $(ARCHFLAGS) -Iinclude $(USB_CFLAGS)
+LIBCFLAGS := $(CFLAGS) -fPIC -fvisibility=hidden
+LDLIBS    += $(USB_LIBS) -lpthread -lm
 
-all: $(LIB) $(TOOLS)
+BUILD := build
+SRCS  := src/msi2500.c src/core.c
+OBJS  := $(SRCS:src/%.c=$(BUILD)/%.o)
+STATIC := $(BUILD)/libmsi2500.a
+
+ifeq ($(OS),Darwin)
+  SHARED      := $(BUILD)/libmsi2500.$(MAJOR).dylib
+  SHARED_LINK := $(BUILD)/libmsi2500.dylib
+  SHARED_FLAGS = -dynamiclib -install_name @rpath/libmsi2500.$(MAJOR).dylib \
+                 -compatibility_version $(MAJOR).$(MINOR) -current_version $(VERSION)
+else
+  SHARED      := $(BUILD)/libmsi2500.so.$(VERSION)
+  SHARED_LINK := $(BUILD)/libmsi2500.so
+  SHARED_FLAGS = -shared -Wl,-soname,libmsi2500.so.$(MAJOR)
+endif
+
+TOOLS := $(BUILD)/msi_info $(BUILD)/msi_rx $(BUILD)/msi_psd $(BUILD)/msi_fm $(BUILD)/msi_glitch
+
+all: $(STATIC) $(SHARED) $(TOOLS) $(BUILD)/libmsi2500.pc
 
 $(BUILD):
 	mkdir -p $(BUILD)
 
-$(BUILD)/msi2500.o: src/msi2500.c include/msi2500.h | $(BUILD)
-	$(CC) $(CFLAGS) -c -o $@ $<
+$(BUILD)/%.o: src/%.c include/msi2500.h src/core.h | $(BUILD)
+	$(CC) $(LIBCFLAGS) -c -o $@ $<
 
-$(LIB): $(BUILD)/msi2500.o
+$(STATIC): $(OBJS)
+	rm -f $@
 	ar rcs $@ $^
+
+$(SHARED): $(OBJS)
+	$(CC) $(ARCHFLAGS) $(SHARED_FLAGS) -o $@ $^ $(LDLIBS)
+	ln -sf $(notdir $@) $(SHARED_LINK)
+
+$(BUILD)/msi_rx: tools/msi_rx.c $(STATIC)
+	$(CC) $(CFLAGS) -o $@ $< $(STATIC) $(LDLIBS)
 
 $(BUILD)/msi_info: tools/msi_info.c | $(BUILD)
 	$(CC) $(CFLAGS) -o $@ $< $(LDLIBS)
 
-$(BUILD)/msi_rx: tools/msi_rx.c $(LIB)
-	$(CC) $(CFLAGS) -o $@ $< $(LIB) $(LDLIBS)
+$(BUILD)/msi_psd $(BUILD)/msi_fm $(BUILD)/msi_glitch: $(BUILD)/%: tools/%.c | $(BUILD)
+	$(CC) $(CFLAGS) -Wno-conversion -Wno-shadow -o $@ $< -lm
 
-$(BUILD)/msi_psd: tools/msi_psd.c | $(BUILD)
-	$(CC) $(CFLAGS) -o $@ $< -lm
+$(BUILD)/libmsi2500.pc: libmsi2500.pc.in include/msi2500.h | $(BUILD)
+	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@LIBDIR@|$(LIBDIR)|' -e 's|@INCDIR@|$(INCDIR)|' \
+	    -e 's|@VERSION@|$(VERSION)|' $< > $@
 
-$(BUILD)/msi_fm: tools/msi_fm.c | $(BUILD)
-	$(CC) $(CFLAGS) -o $@ $< -lm
+# ---- tests ----------------------------------------------------------------
+
+SAN := -fsanitize=address,undefined -fno-omit-frame-pointer
+
+$(BUILD)/test_core: tests/test_core.c src/core.c src/core.h include/msi2500.h | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Wpedantic -O1 -g $(SAN) -Iinclude -o $@ tests/test_core.c src/core.c -lm
+
+$(BUILD)/test_api: tests/test_api.c $(SRCS) src/core.h include/msi2500.h | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -O1 -g $(SAN) -Iinclude $(USB_CFLAGS) -o $@ tests/test_api.c $(SRCS) $(LDLIBS)
+
+$(BUILD)/test_hw: tests/test_hw.c $(STATIC)
+	$(CC) $(CFLAGS) -Wno-conversion -o $@ $< $(STATIC) $(LDLIBS)
+
+test: $(BUILD)/test_core $(BUILD)/test_api
+	$(BUILD)/test_core
+	$(BUILD)/test_api
+
+hwtest: $(BUILD)/test_hw
+	$(BUILD)/test_hw
+
+# ---- install / dist -----------------------------------------------------------
+
+install: all
+	install -d $(DESTDIR)$(LIBDIR)/pkgconfig $(DESTDIR)$(INCDIR) $(DESTDIR)$(BINDIR)
+	install -m 644 include/msi2500.h $(DESTDIR)$(INCDIR)/
+	install -m 644 $(STATIC) $(DESTDIR)$(LIBDIR)/
+	install -m 755 $(SHARED) $(DESTDIR)$(LIBDIR)/
+	ln -sf $(notdir $(SHARED)) $(DESTDIR)$(LIBDIR)/$(notdir $(SHARED_LINK))
+	install -m 644 $(BUILD)/libmsi2500.pc $(DESTDIR)$(LIBDIR)/pkgconfig/
+	install -m 755 $(BUILD)/msi_info $(BUILD)/msi_rx $(BUILD)/msi_psd $(BUILD)/msi_fm $(DESTDIR)$(BINDIR)/
+
+uninstall:
+	rm -f $(DESTDIR)$(INCDIR)/msi2500.h $(DESTDIR)$(LIBDIR)/libmsi2500.* \
+	      $(DESTDIR)$(LIBDIR)/pkgconfig/libmsi2500.pc \
+	      $(addprefix $(DESTDIR)$(BINDIR)/,msi_info msi_rx msi_psd msi_fm)
+
+DISTNAME := libmsi2500-$(VERSION)-$(shell uname -s | tr A-Z a-z)-$(if $(ARCHS),$(subst $() ,-,$(ARCHS)),$(shell uname -m))
+
+dist: all
+	rm -rf dist/$(DISTNAME)
+	$(MAKE) install DESTDIR=$(CURDIR)/dist/$(DISTNAME) PREFIX=
+	cp LICENSE README.md CHANGELOG.md dist/$(DISTNAME)/
+	cd dist && tar czf $(DISTNAME).tar.gz $(DISTNAME) && shasum -a 256 $(DISTNAME).tar.gz > $(DISTNAME).tar.gz.sha256
+	@echo "dist/$(DISTNAME).tar.gz"
 
 clean:
-	rm -rf $(BUILD)
+	rm -rf $(BUILD) dist
 
-.PHONY: all clean
+.PHONY: all test hwtest install uninstall dist clean

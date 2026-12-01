@@ -58,18 +58,22 @@ static void usage(const char *p)
         "  -F <bits>    wire format 8|10|12|14, 0 = auto (default 0)\n"
         "  -n <count>   complex samples to capture (default 2*rate)\n"
         "  -o <file>    output file, '-' for stdout, omit to just measure\n"
-        "  -B           use bulk transfers instead of isochronous\n"
-        "  -d <index>   device index (default 0)\n", p);
+        "  -p <ppm>     crystal correction in ppm (default 0)\n"
+        "  -B           use bulk transfers instead of isochronous (experimental)\n"
+        "  -d <index>   device index (default 0)\n"
+        "  -P <path>    open the device at this USB path (see -l)\n"
+        "  -l           list attached devices and exit\n"
+        "  -V           print the library version and exit\n", p);
 }
 
 int main(int argc, char **argv)
 {
-    double freq = 100e6, rate = 2.048e6, bw = 0, count = -1;
+    double freq = 100e6, rate = 2.048e6, bw = 0, count = -1, ppm = 0;
     int gain = 50, bits = 0, bulk = 0, idx = 0;
-    const char *outpath = NULL;
+    const char *outpath = NULL, *path = NULL;
     int opt;
 
-    while ((opt = getopt(argc, argv, "f:s:g:w:F:n:o:Bd:h")) != -1) {
+    while ((opt = getopt(argc, argv, "f:s:g:w:F:n:o:Bd:P:p:lVh")) != -1) {
         switch (opt) {
         case 'f': freq  = atof(optarg); break;
         case 's': rate  = atof(optarg); break;
@@ -80,13 +84,26 @@ int main(int argc, char **argv)
         case 'o': outpath = optarg; break;
         case 'B': bulk = 1; break;
         case 'd': idx = atoi(optarg); break;
+        case 'P': path = optarg; break;
+        case 'p': ppm = atof(optarg); break;
+        case 'V': printf("libmsi2500 %s\n", msi_version()); return 0;
+        case 'l': {
+            msi_device_info_t list[16];
+            int n = msi_list_devices(list, 16);
+            if (n < 0) { fprintf(stderr, "list: %s\n", msi_strerror(n)); return 1; }
+            printf("%d device(s)\n", n);
+            for (int i = 0; i < n && i < 16; i++)
+                printf("  [%d] path %-12s bus %u address %u  %04x:%04x\n", i, list[i].path,
+                       list[i].bus, list[i].address, list[i].vid, list[i].pid);
+            return 0;
+        }
         default:  usage(argv[0]); return 1;
         }
     }
     if (count < 0) count = 2 * rate;
 
     msi_dev *dev;
-    int r = msi_open(&dev, (unsigned)idx);
+    int r = path ? msi_open_path(&dev, path) : msi_open(&dev, (unsigned)idx);
     if (r) { fprintf(stderr, "open: %s\n", msi_strerror(r)); return 1; }
 
     msi_format_t fmt = MSI_FMT_AUTO;
@@ -103,6 +120,7 @@ int main(int argc, char **argv)
         (r = msi_set_frequency(dev, (uint64_t)freq)) ||
         (r = msi_set_bandwidth(dev, (uint32_t)bw)) ||
         (r = msi_set_gain(dev, gain)) ||
+        (r = msi_set_ppm(dev, ppm)) ||
         (r = msi_set_transfer(dev, bulk ? MSI_XFER_BULK : MSI_XFER_ISOC))) {
         fprintf(stderr, "configure: %s\n", msi_strerror(r));
         msi_close(dev);
@@ -127,41 +145,34 @@ int main(int argc, char **argv)
     }
 
     static const int fmt_bits[] = { 0, 14, 12, 10, 8 };
-    fprintf(stderr, "rx: %.6f MHz (tuned %.6f MHz)  %.3f MS/s  %d-bit %s  bw %.3f MHz  gain %d dB\n",
-            freq / 1e6, msi_get_frequency(dev) / 1e6, rate / 1e6,
+    fprintf(stderr, "rx: %.6f MHz (tuned %.6f MHz)  %.3f MS/s (actual %.3f)  %d-bit %s  bw %.3f MHz  gain %d dB  ppm %+.2f\n",
+            freq / 1e6, msi_get_actual_frequency(dev) / 1e6, rate / 1e6, msi_get_actual_sample_rate(dev) / 1e6,
             fmt_bits[msi_get_format(dev)], bulk ? "bulk" : "isoc",
-            msi_get_bandwidth(dev) / 1e6, msi_get_gain(dev));
+            msi_get_bandwidth(dev) / 1e6, msi_get_gain(dev), msi_get_ppm(dev));
 
-    /* watchdog: give up if no samples arrive for 3 seconds */
-    uint64_t last = 0;
-    int idle = 0;
+    /* the library's watchdog restarts stalled streams; stop if it gives up or the device goes */
     while (!stop_flag) {
         usleep(10000);
-        if (c.got == last) {
-            if (++idle >= 300) {
-                fprintf(stderr, "no samples for 3 s, giving up\n");
-                break;
-            }
-        } else {
-            last = c.got;
-            idle = 0;
-        }
+        msi_state_t s = msi_get_state(dev);
+        if (s == MSI_STATE_FAILED)       { fprintf(stderr, "stream failed: no data after automatic restarts\n"); break; }
+        if (s == MSI_STATE_DISCONNECTED) { fprintf(stderr, "device disconnected\n"); break; }
     }
     clock_gettime(CLOCK_MONOTONIC, &t1);
     msi_stop_rx(dev);
 
-    double secs = (double)(t1.tv_sec - t0.tv_sec) + (t1.tv_nsec - t0.tv_nsec) / 1e9;
+    double secs = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
     msi_stats_t st;
     msi_get_stats(dev, &st);
-    double mean_p = c.got ? c.power_acc / (2.0 * c.got) : 0;
+    double mean_p = c.got ? c.power_acc / (2.0 * (double)c.got) : 0;
 
     fprintf(stderr,
         "done: %llu samples in %.3f s (%.3f MS/s measured)\n"
-        "      lost %llu samples in %llu gaps, %llu USB errors, %llu resyncs\n"
+        "      lost %llu samples in %llu gaps, %llu USB errors, %llu resyncs, %llu stale blocks, %llu stalls, %llu restarts\n"
         "      level: rms %.1f dBFS, peak %.1f dBFS\n",
-        (unsigned long long)c.got, secs, c.got / secs / 1e6,
+        (unsigned long long)c.got, secs, (double)c.got / secs / 1e6,
         (unsigned long long)st.samples_lost, (unsigned long long)st.gap_events,
         (unsigned long long)st.usb_errors, (unsigned long long)st.resyncs,
+        (unsigned long long)st.stale_blocks, (unsigned long long)st.stalls, (unsigned long long)st.restarts,
         mean_p > 0 ? 10 * __builtin_log10(mean_p / (32768.0 * 32768.0)) : -999.0,
         c.peak > 0 ? 20 * __builtin_log10(c.peak / 32768.0) : -999.0);
 

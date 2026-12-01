@@ -1,94 +1,160 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Erik Thiart
 /*
- * libmsi2500 - userspace driver for Mirics MSi2500 / MSi001 USB SDR receivers.
+ * libmsi2500: USB layer.
  *
- * Protocol notes live in docs/research/protocol.md. In short:
- *   - Everything is configured with one vendor control request (0x41) that
- *     writes a 24-bit value into an 8-bit MSi2500 register address.
- *   - Register 9 is a pass-through to the MSi001 tuner's 3-wire bus; the
- *     tuner word is 4 bits of address and 20 bits of data.
- *   - Samples arrive on EP 0x81 in 1024-byte blocks: a 16-byte header whose
- *     first 4 bytes count samples, then 1008 bytes of packed IQ.
+ * Register maths and sample unpacking live in core.c (pure, unit tested).
+ * This file owns the libusb handle, the streaming thread, the stall watchdog
+ * and recovery, and the public API. Protocol notes: docs/research/protocol.md.
  */
 #include "msi2500.h"
+#include "core.h"
 
 #include <libusb.h>
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#include <mach/mach.h>
+#include <mach/thread_policy.h>
+#include <mach/mach_time.h>
+#elif defined(__linux__)
+#include <sched.h>
+#endif
 
 #define MSI_VID 0x1df7
 #define MSI_PID 0x2500
 
-/* Vendor requests (bRequest), host-to-device, vendor type, device recipient */
+/* Vendor requests: host-to-device, vendor type, device recipient, no data stage */
 #define REQ_WRITE_REG    0x41
 #define REQ_START_STREAM 0x43
 #define REQ_STOP_STREAM  0x45
-#define REQTYPE_OUT      (LIBUSB_ENDPOINT_OUT | LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_RECIPIENT_DEVICE)
+#define REQTYPE_OUT      0x40   /* host-to-device | vendor | device */
 #define CTRL_TIMEOUT_MS  1000
 
 #define EP_RX            0x81
-#define BLOCK_SIZE       1024
-#define BLOCK_HEADER     16
-#define BLOCK_PAYLOAD    (BLOCK_SIZE - BLOCK_HEADER)
+#define ISO_PACKETS_DEF  16     /* microframes per transfer: 2 ms (a dropped transfer costs less) */
+#define NUM_XFERS_DEF    128    /* 256 ms in flight: macOS needs deep queues */
+#define NUM_TRANSFERS    256    /* array capacity */
+#define BULK_XFER_SIZE   (16 * MSI_BLOCK_SIZE)
+#define XFER_TIMEOUT_MS  1000
 
-#define ISO_PACKETS      64    /* packets (microframes) per transfer: 8 ms */
-#define NUM_TRANSFERS    32
-#define BULK_XFER_SIZE   (16 * BLOCK_SIZE)
-
-#define STALE_SEQ_LIMIT  1000000U      /* first count after START is far below this */
-
-#define F_REF            24000000ULL   /* shared 24 MHz reference */
-#define RATE_MIN         1300000U
-#define RATE_MAX         12096000U
-
-/* MSi001 band modes (tuner register 0, bits 4..8) */
-#define MODE_AM   0x01
-#define MODE_VHF  0x02
-#define MODE_B3   0x04
-#define MODE_B45  0x08
-#define MODE_BL   0x10
-
-/* Fixed fractional-N modulus for the tuner synthesizer, see set_tuner(). */
-#define TUNER_THRESH 3000U
+#define DEFAULT_WATCHDOG_MS     1000
+#define DEFAULT_MAX_RESTARTS    5
+#define DRAIN_TIMEOUT_MS        2000
 
 struct msi_dev {
     libusb_context       *ctx;
     libusb_device_handle *h;
+    msi_device_info_t     info;
+    pthread_mutex_t       lock;          /* configuration and control transfers */
 
-    /* configuration */
+    /* configuration (under lock) */
     uint32_t     rate;
-    msi_format_t fmt_req;     /* what the caller asked for (may be AUTO) */
-    msi_format_t fmt;         /* resolved */
-    uint64_t     freq_req;
-    uint64_t     freq_actual;
-    uint32_t     bw_req;      /* 0 = auto */
-    uint32_t     bw;
+    msi_format_t fmt_req, fmt;
+    uint64_t     freq;
+    uint32_t     bw_req, bw;
     int          lna_gr, mixer_gr, bb_gr;
+    double       ppm;
     msi_xfer_t   xfer_mode;
+    double       actual_rate, actual_freq;
+
+    /* research hooks, read once at open */
+    long         reg8_override;          /* -1 = none */
+    int          alt_override;           /* -1 = none */
+    const char  *extra_regs;
+    int          debug;
 
     /* streaming */
-    pthread_t                 thread;
-    atomic_int                running;
-    atomic_int                active_xfers;
-    struct libusb_transfer   *xfers[NUM_TRANSFERS];
-    uint8_t                  *bufs[NUM_TRANSFERS];
-    msi_rx_cb                 cb;
-    void                     *cb_ctx;
-    int16_t                  *out;          /* converted samples for one transfer */
-    uint8_t                   carry[BLOCK_SIZE]; /* partial block (bulk mode) */
-    size_t                    carry_len;
-    uint32_t                  next_seq;
-    int                       have_seq;
+    pthread_t                thread;
+    int                      thread_running;
+    _Atomic int              state;
+    atomic_int               stop_req;
+    atomic_int               draining;       /* callbacks must not resubmit */
+    atomic_int               accepting;      /* data before START is stale */
+    atomic_int               device_lost;
+    atomic_int               got_data;
+    atomic_int               active;
+    _Atomic uint64_t         last_data_ms;
+    struct libusb_transfer  *xfers[NUM_TRANSFERS];
+    uint8_t                 *bufs[NUM_TRANSFERS];
+    size_t                   xfer_len;
+    int                      iso_pkt;
+    int16_t                 *out;
+    uint8_t                  carry[MSI_BLOCK_SIZE];
+    size_t                   carry_len;
+    msi_seq_state_t          seq;
+    msi_rx_cb                cb;
+    void                    *cb_ctx;
 
-    int                       debug_seq;    /* MSI_DEBUG_SEQ set: log block headers */
-    atomic_int                accepting;    /* 0 until START has been sent */
-    _Atomic uint64_t st_samples, st_lost, st_gaps, st_usb_err, st_resyncs;
+    /* watchdog */
+    unsigned                 wd_timeout_ms, wd_max_restarts, wd_consecutive;
+    int                      iso_packets, num_xfers;
+    int                      rt_policy;
+
+    /* events */
+    msi_event_cb             ev_cb;
+    void                    *ev_ctx;
+
+    /* stats */
+    _Atomic uint64_t st_samples, st_usb_err, st_stalls, st_restarts;
+    _Atomic uint64_t st_lost, st_gaps, st_resyncs, st_stale, st_startup;  /* mirrored from seq */
 };
+
+/* ------------------------------------------------------------------------- */
+/* Utilities                                                                  */
+
+static uint64_t now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static void dbg(const msi_dev *d, int level, const char *fmt, ...)
+{
+    if (!d || d->debug < level) return;
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(stderr, "[msi2500] ");
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    va_end(ap);
+}
+
+static int map_usb_err(int r)
+{
+    switch (r) {
+    case LIBUSB_SUCCESS:             return MSI_OK;
+    case LIBUSB_ERROR_NO_DEVICE:     return MSI_ERR_NO_DEVICE;
+    case LIBUSB_ERROR_ACCESS:
+    case LIBUSB_ERROR_BUSY:          return MSI_ERR_ACCESS;
+    case LIBUSB_ERROR_NOT_FOUND:     return MSI_ERR_NOT_FOUND;
+    case LIBUSB_ERROR_NO_MEM:        return MSI_ERR_NOMEM;
+    case LIBUSB_ERROR_NOT_SUPPORTED: return MSI_ERR_UNSUPPORTED;
+    default:                         return r < 0 ? MSI_ERR_USB : MSI_OK;
+    }
+}
+
+static double fref(const msi_dev *d)
+{
+    return MSI_F_REF_NOMINAL * (1.0 + d->ppm * 1e-6);
+}
+
+static void set_state(msi_dev *d, msi_state_t s) { atomic_store(&d->state, (int)s); }
+
+static void fire(msi_dev *d, msi_event_t e)
+{
+    static const char *names[] = { "", "stall", "recovered", "failed", "disconnected" };
+    dbg(d, 1, "event: %s", names[e]);
+    if (d->ev_cb) d->ev_cb(d, e, d->ev_ctx);
+}
 
 /* ------------------------------------------------------------------------- */
 /* Register access                                                            */
@@ -97,419 +163,204 @@ static int wreg(msi_dev *d, uint8_t addr, uint32_t val)
 {
     uint16_t wValue = (uint16_t)(addr | ((val & 0xff) << 8));
     uint16_t wIndex = (uint16_t)((val >> 8) & 0xffff);
-    int r = libusb_control_transfer(d->h, REQTYPE_OUT, REQ_WRITE_REG,
-                                    wValue, wIndex, NULL, 0, CTRL_TIMEOUT_MS);
-    return r < 0 ? MSI_ERR_USB : MSI_OK;
+    int r = libusb_control_transfer(d->h, REQTYPE_OUT, REQ_WRITE_REG, wValue, wIndex,
+                                    NULL, 0, CTRL_TIMEOUT_MS);
+    if (r < 0) {
+        dbg(d, 1, "write reg %02x=%06x failed: %s", addr, val, libusb_error_name(r));
+        if (r == LIBUSB_ERROR_NO_DEVICE) atomic_store(&d->device_lost, 1);
+        return map_usb_err(r);
+    }
+    return MSI_OK;
 }
 
-/* Write one 24-bit word to the MSi001 through the MSi2500's register 9. */
-static int tuner_write(msi_dev *d, uint32_t word)
-{
-    return wreg(d, 0x09, word & 0xffffff);
-}
+static int tuner_write(msi_dev *d, uint32_t word) { return wreg(d, 0x09, word & 0xffffff); }
 
 static int vendor_cmd(msi_dev *d, uint8_t req)
 {
     int r = libusb_control_transfer(d->h, REQTYPE_OUT, req, 0, 0, NULL, 0, CTRL_TIMEOUT_MS);
-    return r < 0 ? MSI_ERR_USB : MSI_OK;
+    if (r == LIBUSB_ERROR_NO_DEVICE) atomic_store(&d->device_lost, 1);
+    return r < 0 ? map_usb_err(r) : MSI_OK;
+}
+
+#define TRY(x) do { int _r = (x); if (_r) return _r; } while (0)
+
+static int apply_adc(msi_dev *d)
+{
+    msi_adc_regs_t a;
+    TRY(msi_core_adc_regs(d->rate, d->fmt, fref(d), &a));
+    TRY(wreg(d, 0x08, 0x006080));
+    TRY(wreg(d, 0x05, 0x00000c));
+    TRY(wreg(d, 0x00, 0x000200));
+    TRY(wreg(d, 0x02, 0x004801));
+    TRY(wreg(d, 0x08, 0x00f380));
+    TRY(wreg(d, 0x07, a.reg7));
+    TRY(wreg(d, 0x04, a.reg4));
+    TRY(wreg(d, 0x03, a.reg3));
+    d->actual_rate = a.actual_rate;
+
+    for (const char *p = d->extra_regs; p && *p; ) {     /* research hook */
+        unsigned ad, v;
+        if (sscanf(p, "%x:%x", &ad, &v) == 2) TRY(wreg(d, (uint8_t)ad, v));
+        p = strchr(p, ',');
+        if (p) p++;
+    }
+    return MSI_OK;
+}
+
+static int apply_gain(msi_dev *d, const msi_band_t *b)
+{
+    TRY(tuner_write(d, msi_core_gain_reg(b, d->lna_gr, d->mixer_gr, d->bb_gr)));
+    TRY(tuner_write(d, 0x6 | (63u << 4) | (4095u << 10)));   /* DC tracking parameters */
+    return MSI_OK;
+}
+
+static int apply_tuner(msi_dev *d)
+{
+    msi_tuner_regs_t t;
+    TRY(msi_core_tuner_regs(d->freq, d->bw_req, d->rate, fref(d), &t));
+    uint32_t reg8 = d->reg8_override >= 0 ? (uint32_t)d->reg8_override : t.band->reg8;
+    TRY(wreg(d, 0x08, reg8));
+    TRY(tuner_write(d, 0x00000e));
+    TRY(tuner_write(d, t.reg3));
+    TRY(tuner_write(d, t.reg0));
+    TRY(tuner_write(d, t.reg5));
+    TRY(tuner_write(d, t.reg2));
+    TRY(tuner_write(d, 0x00000d));
+    TRY(apply_gain(d, t.band));
+    d->actual_freq = t.actual_freq;
+    d->bw = t.bw_hz;
+    return MSI_OK;
+}
+
+/* Recompute derived values without touching hardware. */
+static void refresh_derived(msi_dev *d)
+{
+    msi_adc_regs_t a;
+    msi_tuner_regs_t t;
+    if (msi_core_adc_regs(d->rate, d->fmt, fref(d), &a) == MSI_OK) d->actual_rate = a.actual_rate;
+    if (msi_core_tuner_regs(d->freq, d->bw_req, d->rate, fref(d), &t) == MSI_OK) {
+        d->actual_freq = t.actual_freq;
+        d->bw = t.bw_hz;
+    }
+}
+
+static int is_streaming(msi_dev *d)
+{
+    int s = atomic_load(&d->state);
+    return s == MSI_STATE_STREAMING || s == MSI_STATE_RECOVERING;
 }
 
 /* ------------------------------------------------------------------------- */
-/* MSi2500: ADC clock and wire format                                         */
+/* Data path (runs on the USB thread)                                         */
 
-static unsigned fmt_pairs_per_block(msi_format_t f)
-{
-    switch (f) {
-    case MSI_FMT_14BIT: return 252;
-    case MSI_FMT_12BIT: return 336;
-    case MSI_FMT_10BIT: return 384;
-    default:            return 504;
-    }
-}
-
-static msi_format_t resolve_format(msi_format_t req, uint32_t rate)
-{
-    if (req != MSI_FMT_AUTO)
-        return req;
-    if (rate <= 6048000)  return MSI_FMT_14BIT;
-    if (rate <= 8064000)  return MSI_FMT_12BIT;
-    if (rate <= 9216000)  return MSI_FMT_10BIT;
-    return MSI_FMT_8BIT;
-}
-
-/* Max rate a format can carry: 3 blocks per 125 us microframe. */
-static uint32_t fmt_max_rate(msi_format_t f)
-{
-    return fmt_pairs_per_block(f) * 3U * 8000U;
-}
-
-static int set_adc(msi_dev *d)
-{
-    uint32_t reg7, reg3, reg4, nibble;
-
-    switch (d->fmt) {
-    case MSI_FMT_14BIT: reg7 = 0x000094; nibble = 0x1; break;
-    case MSI_FMT_12BIT: reg7 = 0x000085; nibble = 0x5; break;
-    case MSI_FMT_10BIT: reg7 = 0x0000a5; nibble = 0x9; break;
-    default:            reg7 = 0x000c94; nibble = 0xd; break;
-    }
-
-    /*
-     * ADC clock synthesizer: VCO = rate * div_out * 12, VCO must be >= 202 MHz,
-     * div_out in {4,6,...,14}. VCO is compared against 2 * F_REF = 48 MHz:
-     * N = VCO / 48 MHz with a 21-bit fraction.
-     */
-    unsigned div_out;
-    uint64_t vco = 0;
-    for (div_out = 4; div_out <= 14; div_out += 2) {
-        vco = (uint64_t)d->rate * div_out * 12;
-        if (vco >= 202000000ULL)
-            break;
-    }
-    if (div_out > 14)
-        return MSI_ERR_ARG;
-
-    uint64_t cmp  = 2 * F_REF;
-    uint64_t n    = vco / cmp;
-    uint64_t frac = ((vco % cmp) << 21) / cmp;   /* 21 bits */
-
-    reg3  = 0x3;                               /* [1:0]  power/enable bits */
-    reg3 |= ((div_out / 2 - 1) & 0x7) << 2;    /* [4:2]  output divider */
-    reg3 |= ((frac >> 20) & 0x1) << 7;         /* [7]    fraction MSB */
-    reg3 |= (n & 0xf) << 8;                    /* [11:8] integer N */
-    reg3 |= nibble << 12;                      /* [15:12] format-linked, meaning unknown */
-    reg3 |= 1u << 16;                          /* [16]   always set */
-    reg4  = frac & 0xfffff;                    /* [19:0] fraction LSBs */
-
-    int r = 0;
-    r |= wreg(d, 0x08, 0x006080);
-    r |= wreg(d, 0x05, 0x00000c);
-    r |= wreg(d, 0x00, 0x000200);
-    r |= wreg(d, 0x02, 0x004801);
-    r |= wreg(d, 0x08, 0x00f380);
-    r |= wreg(d, 0x07, reg7);
-    r |= wreg(d, 0x04, reg4);
-    r |= wreg(d, 0x03, reg3);
-    return r ? MSI_ERR_USB : MSI_OK;
-}
-
-/* ------------------------------------------------------------------------- */
-/* MSi001 tuner                                                               */
-
-struct band {
-    uint64_t upto;      /* use this band while freq < upto */
-    uint8_t  mode;
-    uint8_t  lo_div;
-    uint8_t  upconvert; /* AM path: mixed up by 5 * F_REF = 120 MHz first */
-    uint32_t reg8;      /* MSi2500 GPIO word that drives the front-end switches */
-};
-
-/* Band plan for MSi3101-style boards (reference design / common clones). */
-static const struct band bands[] = {
-    {  12000000ULL, MODE_AM,  16, 1, 0x00f780 },
-    {  30000000ULL, MODE_AM,  16, 1, 0x00ff80 },
-    {  50000000ULL, MODE_AM,  16, 1, 0x00f280 },
-    { 108000000ULL, MODE_VHF, 32, 0, 0x00f380 },
-    { 250000000ULL, MODE_B3,  16, 0, 0x00fa80 },
-    { 330000000ULL, MODE_B3,  16, 0, 0x00f680 },
-    { 960000000ULL, MODE_B45,  4, 0, 0x00f380 },
-    {2000000001ULL, MODE_BL,   2, 0, 0x00fa80 },
-};
-
-static const struct { uint32_t hz; uint8_t code; } bw_table[] = {
-    {  200000, 0 }, {  300000, 1 }, {  600000, 2 }, { 1536000, 3 },
-    { 5000000, 4 }, { 6000000, 5 }, { 7000000, 6 }, { 8000000, 7 },
-};
-
-static uint8_t pick_bw(msi_dev *d)
-{
-    uint32_t want = d->bw_req ? d->bw_req : d->rate;
-    /* auto: widest filter that still fits inside the sample rate */
-    size_t i, best = 0;
-    for (i = 0; i < sizeof bw_table / sizeof bw_table[0]; i++) {
-        if (d->bw_req) {
-            if (bw_table[i].hz >= want) { best = i; break; }
-            best = i;
-        } else if (bw_table[i].hz <= want) {
-            best = i;
-        }
-    }
-    d->bw = bw_table[best].hz;
-    return bw_table[best].code;
-}
-
-static int set_gain_regs(msi_dev *d, const struct band *b)
-{
-    uint32_t reg1 = 0x1;
-    reg1 |= (uint32_t)(d->bb_gr & 0x3f) << 4;               /* baseband GR, 0..59 dB */
-    if (b->mode == MODE_AM)
-        reg1 |= (uint32_t)(d->lna_gr ? 0x3 : 0x0) << 10;    /* AM mix-buffer GR */
-    reg1 |= (uint32_t)(d->mixer_gr & 1) << 12;              /* mixer GR, 19 dB */
-    if (b->mode != MODE_AM)
-        reg1 |= (uint32_t)(d->lna_gr & 1) << 13;            /* LNA GR, 24 dB */
-    reg1 |= 4u << 14;                                       /* DC offset calibration mode */
-
-    uint32_t reg6 = 0x6 | (63u << 4) | (4095u << 10);       /* DC tracking params */
-
-    int r = tuner_write(d, reg1) | tuner_write(d, reg6);
-    return r ? MSI_ERR_USB : MSI_OK;
-}
-
-static const struct band *band_for(uint64_t f)
-{
-    for (size_t i = 0; i < sizeof bands / sizeof bands[0]; i++)
-        if (f < bands[i].upto)
-            return &bands[i];
-    return NULL;
-}
-
-static int set_tuner(msi_dev *d)
-{
-    const struct band *b = band_for(d->freq_req);
-    if (!b)
-        return MSI_ERR_ARG;
-
-    uint64_t offset = b->upconvert ? 5 * F_REF : 0;
-    uint64_t lo     = d->freq_req + offset;
-
-    /*
-     * RF synthesizer: VCO = LO * lo_div, compared against 4 * F_REF = 96 MHz.
-     *   VCO / 96 MHz = N + (frac + afc / 4096) / thresh
-     * We keep thresh fixed and resolve everything below one 'frac' step with
-     * the 12-bit AFC field, which gives sub-hertz tuning resolution.
-     */
-    const uint64_t cmp = 4 * F_REF;
-    uint64_t vco  = lo * b->lo_div;
-    uint64_t n    = vco / cmp;
-    uint64_t rem  = vco % cmp;
-    uint64_t unit = (uint64_t)TUNER_THRESH * 4096;            /* steps per comparison period */
-    uint64_t x    = (rem * unit + cmp / 2) / cmp;              /* rounded */
-    if (x >= unit) { x -= unit; n++; }
-    uint64_t frac = x / 4096;
-    uint64_t afc  = x % 4096;
-
-    if (n > 63)
-        return MSI_ERR_ARG;
-
-    /* what we actually tuned to */
-    uint64_t vco_act = n * cmp + (x * cmp) / unit;
-    d->freq_actual   = vco_act / b->lo_div - offset;
-
-    uint8_t bwcode = pick_bw(d);
-
-    uint32_t reg0 = 0x0;
-    reg0 |= (uint32_t)b->mode << 4;
-    if (b->upconvert)
-        reg0 |= 1u << 9;           /* up-convert mixer on */
-    reg0 |= 1u << 10;              /* RF synthesizer on */
-    if (b->mode == MODE_AM)
-        reg0 |= 1u << 11;          /* AM port 2 */
-    reg0 |= 3u << 12;              /* IF mode: zero IF */
-    reg0 |= (uint32_t)bwcode << 14;
-    reg0 |= 2u << 17;              /* crystal: 24 MHz */
-
-    uint32_t reg5 = 0x5 | ((uint32_t)TUNER_THRESH << 4) | (0x28u << 16);
-    uint32_t reg2 = 0x2 | ((uint32_t)frac << 4) | ((uint32_t)n << 16);
-    uint32_t reg3 = 0x3 | ((uint32_t)afc << 4);
-
-    int r = 0;
-    uint32_t reg8 = b->reg8;
-    const char *ov = getenv("MSI_REG8");          /* research override for front-end GPIO word */
-    if (ov) reg8 = (uint32_t)strtoul(ov, NULL, 16);
-    r |= wreg(d, 0x08, reg8);
-    r |= tuner_write(d, 0x00000e);
-    r |= tuner_write(d, reg3);
-    r |= tuner_write(d, reg0);
-    r |= tuner_write(d, reg5);
-    r |= tuner_write(d, reg2);
-    r |= tuner_write(d, 0x00000d);
-    if (r)
-        return MSI_ERR_USB;
-    return set_gain_regs(d, b);
-}
-
-/* ------------------------------------------------------------------------- */
-/* Sample unpacking                                                           */
-
-/* Convert one 1024-byte block; returns complex samples written to out. */
-static size_t unpack_block(msi_dev *d, const uint8_t *blk, int16_t *out)
-{
-    uint32_t seq = (uint32_t)blk[0] | (uint32_t)blk[1] << 8 |
-                   (uint32_t)blk[2] << 16 | (uint32_t)blk[3] << 24;
-    unsigned pairs = fmt_pairs_per_block(d->fmt);
-
-    /*
-     * The device restarts its sample counter at START. Blocks still queued
-     * from a previous run carry a large count (and possibly another format),
-     * so drop everything until a freshly started counter shows up.
-     */
-    if (!d->have_seq && seq > STALE_SEQ_LIMIT)
-        return 0;
-
-    if (d->debug_seq) {
-        static unsigned dbg_count;
-        if (dbg_count++ < 400 || (d->have_seq && seq != d->next_seq))
-            fprintf(stderr, "blk seq=%08x expect=%08x diff=%d hdr=%02x%02x%02x%02x %02x%02x%02x%02x%02x%02x%02x%02x\n",
-                    seq, d->next_seq, (int)(seq - d->next_seq), blk[4], blk[5], blk[6], blk[7],
-                    blk[8], blk[9], blk[10], blk[11], blk[12], blk[13], blk[14], blk[15]);
-    }
-    if (d->have_seq && seq != d->next_seq) {
-        int32_t diff = (int32_t)(seq - d->next_seq);
-        if (diff > 0) {
-            d->st_lost += (uint64_t)diff;
-            d->st_gaps++;
-        } else {
-            d->st_resyncs++;   /* counter went backwards: the device restarted its count */
-        }
-    }
-    d->next_seq = seq + pairs;
-    d->have_seq = 1;
-
-    const uint8_t *p = blk + BLOCK_HEADER;
-    size_t k = 0;
-
-    switch (d->fmt) {
-    case MSI_FMT_8BIT:
-        for (unsigned i = 0; i < 2 * pairs; i++)
-            out[k++] = (int16_t)((int8_t)p[i] * 256);
-        break;
-
-    case MSI_FMT_14BIT:
-        /* 14-bit two's complement in the low bits of a little-endian 16-bit word */
-        for (unsigned i = 0; i < 2 * pairs; i++, p += 2) {
-            uint16_t raw = (uint16_t)(p[0] | p[1] << 8);
-            out[k++] = (int16_t)(uint16_t)(raw << 2);
-        }
-        break;
-
-    case MSI_FMT_12BIT:
-        /* I and Q packed as 2 x 12 bits in 3 bytes */
-        for (unsigned i = 0; i < pairs; i++, p += 3) {
-            uint16_t iv = (uint16_t)(p[0] | (p[1] & 0x0f) << 8);
-            uint16_t qv = (uint16_t)((p[1] >> 4) | p[2] << 4);
-            out[k++] = (int16_t)(uint16_t)(iv << 4);
-            out[k++] = (int16_t)(uint16_t)(qv << 4);
-        }
-        break;
-
-    case MSI_FMT_10BIT:
-        /*
-         * 6 chunks of: 16 groups x 10 bytes (8 x 10-bit values per group),
-         * then a 32-bit word holding a 2-bit scale code per group.
-         * Code 0: value is at the top of a 12-bit range scaled down by 4,
-         * code 1: by 2, code 2/3: unscaled. Net effect: extra dynamic range.
-         */
-        for (int c = 0; c < 6; c++) {
-            const uint8_t *ctl = p + 160;
-            uint32_t codes = (uint32_t)ctl[0] | (uint32_t)ctl[1] << 8 |
-                             (uint32_t)ctl[2] << 16 | (uint32_t)ctl[3] << 24;
-            for (int g = 0; g < 16; g++, p += 10) {
-                unsigned code = (codes >> (2 * g)) & 0x3;
-                unsigned shift = code == 0 ? 4 : code == 1 ? 5 : 6;
-                uint64_t bits = 0;
-                for (int b = 0; b < 5; b++)
-                    bits |= (uint64_t)p[b] << (8 * b);
-                for (int s = 0; s < 4; s++) {
-                    uint16_t v = (uint16_t)((bits >> (10 * s)) & 0x3ff);
-                    out[k++] = (int16_t)((int16_t)(uint16_t)(v << 6) >> (6 - shift));
-                }
-                bits = 0;
-                for (int b = 0; b < 5; b++)
-                    bits |= (uint64_t)p[5 + b] << (8 * b);
-                for (int s = 0; s < 4; s++) {
-                    uint16_t v = (uint16_t)((bits >> (10 * s)) & 0x3ff);
-                    out[k++] = (int16_t)((int16_t)(uint16_t)(v << 6) >> (6 - shift));
-                }
-            }
-            p += 4;
-        }
-        break;
-
-    default:
-        break;
-    }
-    return k / 2;
-}
-
-/* Feed raw bytes (any length); full blocks are unpacked and delivered. */
-static void consume(msi_dev *d, const uint8_t *buf, size_t len)
+static void deliver(msi_dev *d, const uint8_t *buf, size_t len)
 {
     size_t n = 0;
-
-    /* Anything that arrives before START is stale FIFO content from a previous run. */
     if (!atomic_load(&d->accepting))
         return;
 
     if (d->carry_len) {
-        size_t need = BLOCK_SIZE - d->carry_len;
-        size_t take = len < need ? len : need;
+        size_t take = MSI_BLOCK_SIZE - d->carry_len;
+        if (take > len) take = len;
         memcpy(d->carry + d->carry_len, buf, take);
-        d->carry_len += take;
-        buf += take;
-        len -= take;
-        if (d->carry_len == BLOCK_SIZE) {
-            n += unpack_block(d, d->carry, d->out + 2 * n);
+        d->carry_len += take; buf += take; len -= take;
+        if (d->carry_len == MSI_BLOCK_SIZE) {
+            n += msi_core_unpack_block(d->fmt, &d->seq, d->carry, d->out + 2 * n);
             d->carry_len = 0;
         }
     }
-    while (len >= BLOCK_SIZE) {
-        n += unpack_block(d, buf, d->out + 2 * n);
-        buf += BLOCK_SIZE;
-        len -= BLOCK_SIZE;
+    for (; len >= MSI_BLOCK_SIZE; buf += MSI_BLOCK_SIZE, len -= MSI_BLOCK_SIZE) {
+        if (d->debug >= 2) {
+            uint32_t s = (uint32_t)buf[0] | (uint32_t)buf[1] << 8 | (uint32_t)buf[2] << 16 | (uint32_t)buf[3] << 24;
+            if (d->seq.have_seq && s != d->seq.next_seq)
+                dbg(d, 2, "block seq %08x expected %08x (diff %d)", s, d->seq.next_seq, (int)(s - d->seq.next_seq));
+        }
+        n += msi_core_unpack_block(d->fmt, &d->seq, buf, d->out + 2 * n);
     }
     if (len) {
         memcpy(d->carry, buf, len);
         d->carry_len = len;
     }
+
+    d->st_lost = d->seq.lost;
+    d->st_gaps = d->seq.gaps;
+    d->st_resyncs = d->seq.resyncs;
+    d->st_stale = d->seq.stale_dropped;
+    d->st_startup = d->seq.startup_dropped;
+
     if (n) {
         d->st_samples += n;
-        if (d->cb)
-            d->cb(d->out, n, d->cb_ctx);
+        atomic_store(&d->last_data_ms, now_ms());
+        atomic_store(&d->got_data, 1);
+        if (d->cb) d->cb(d->out, n, d->cb_ctx);
     }
 }
-
-/* ------------------------------------------------------------------------- */
-/* Streaming                                                                  */
 
 static void LIBUSB_CALL xfer_done(struct libusb_transfer *t)
 {
     msi_dev *d = t->user_data;
 
-    if (t->status == LIBUSB_TRANSFER_COMPLETED) {
+    switch (t->status) {
+    case LIBUSB_TRANSFER_COMPLETED:
         if (t->type == LIBUSB_TRANSFER_TYPE_ISOCHRONOUS) {
             for (int i = 0; i < t->num_iso_packets; i++) {
                 struct libusb_iso_packet_descriptor *pd = &t->iso_packet_desc[i];
                 if (pd->status != LIBUSB_TRANSFER_COMPLETED) {
                     d->st_usb_err++;
+                    if (d->debug >= 1 && d->st_usb_err <= 20)
+                        dbg(d, 1, "iso packet %d/%d status %d (%s), actual %u",
+                            i, t->num_iso_packets, pd->status, libusb_error_name(pd->status), pd->actual_length);
                     continue;
                 }
                 if (pd->actual_length)
-                    consume(d, libusb_get_iso_packet_buffer_simple(t, (unsigned)i),
-                            pd->actual_length);
+                    deliver(d, libusb_get_iso_packet_buffer_simple(t, (unsigned)i), pd->actual_length);
             }
-        } else {
-            consume(d, t->buffer, (size_t)t->actual_length);
+        } else if (t->actual_length > 0) {
+            deliver(d, t->buffer, (size_t)t->actual_length);
         }
-    } else if (t->status != LIBUSB_TRANSFER_CANCELLED) {
+        break;
+    case LIBUSB_TRANSFER_NO_DEVICE:
+        atomic_store(&d->device_lost, 1);
+        break;
+    case LIBUSB_TRANSFER_CANCELLED:
+        break;
+    default:   /* TIMED_OUT, ERROR, STALL, OVERFLOW: the watchdog handles persistent failure */
         d->st_usb_err++;
+        if (d->debug >= 1 && d->st_usb_err <= 20)
+            dbg(d, 1, "transfer status %d, actual %d", t->status, t->actual_length);
+        break;
     }
 
-    if (atomic_load(&d->running) && t->status != LIBUSB_TRANSFER_CANCELLED &&
-        t->status != LIBUSB_TRANSFER_NO_DEVICE) {
-        if (libusb_submit_transfer(t) == 0)
-            return;
+    if (t->status != LIBUSB_TRANSFER_CANCELLED && t->status != LIBUSB_TRANSFER_NO_DEVICE &&
+        !atomic_load(&d->draining) && !atomic_load(&d->stop_req) && !atomic_load(&d->device_lost)) {
+        int r = libusb_submit_transfer(t);
+        if (r == 0) return;
+        if (r == LIBUSB_ERROR_NO_DEVICE) atomic_store(&d->device_lost, 1);
         d->st_usb_err++;
     }
-    atomic_fetch_sub(&d->active_xfers, 1);
+    atomic_fetch_sub(&d->active, 1);
 }
 
-static void *event_thread(void *arg)
+/* ------------------------------------------------------------------------- */
+/* Transfer management                                                        */
+
+static int endpoint_packet_size(msi_dev *d, int alt)
 {
-    msi_dev *d = arg;
-    struct timeval tv = { 0, 100000 };
-    while (atomic_load(&d->running) || atomic_load(&d->active_xfers) > 0)
-        libusb_handle_events_timeout_completed(d->ctx, &tv, NULL);
-    return NULL;
+    struct libusb_config_descriptor *cfg;
+    int size = -1;
+    if (libusb_get_active_config_descriptor(libusb_get_device(d->h), &cfg) != 0)
+        return -1;
+    if (cfg->bNumInterfaces > 0 && alt < cfg->interface[0].num_altsetting) {
+        const struct libusb_interface_descriptor *id = &cfg->interface[0].altsetting[alt];
+        for (int e = 0; e < id->bNumEndpoints; e++) {
+            if (id->endpoint[e].bEndpointAddress == EP_RX) {
+                uint16_t w = id->endpoint[e].wMaxPacketSize;
+                size = (w & 0x7ff) * (((w >> 11) & 3) + 1);
+            }
+        }
+    }
+    libusb_free_config_descriptor(cfg);
+    return size;
 }
 
 static void free_xfers(msi_dev *d)
@@ -524,295 +375,595 @@ static void free_xfers(msi_dev *d)
     d->out = NULL;
 }
 
+static int alloc_xfers(msi_dev *d, int alt)
+{
+    int iso = d->xfer_mode == MSI_XFER_ISOC;
+    if (iso) {
+        d->iso_pkt = endpoint_packet_size(d, alt);
+        if (d->iso_pkt <= 0) return MSI_ERR_USB;
+        d->xfer_len = (size_t)d->iso_pkt * (size_t)d->iso_packets;
+    } else {
+        d->xfer_len = BULK_XFER_SIZE;
+    }
+    d->out = malloc((d->xfer_len + MSI_BLOCK_SIZE) * sizeof(int16_t));
+    if (!d->out) return MSI_ERR_NOMEM;
+    for (int i = 0; i < d->num_xfers; i++) {
+        d->bufs[i]  = malloc(d->xfer_len);
+        d->xfers[i] = libusb_alloc_transfer(iso ? d->iso_packets : 0);
+        if (!d->bufs[i] || !d->xfers[i]) { free_xfers(d); return MSI_ERR_NOMEM; }
+        if (iso) {
+            libusb_fill_iso_transfer(d->xfers[i], d->h, EP_RX, d->bufs[i], (int)d->xfer_len,
+                                     d->iso_packets, xfer_done, d, XFER_TIMEOUT_MS);
+            libusb_set_iso_packet_lengths(d->xfers[i], (unsigned)d->iso_pkt);
+        } else {
+            libusb_fill_bulk_transfer(d->xfers[i], d->h, EP_RX, d->bufs[i], (int)d->xfer_len,
+                                      xfer_done, d, XFER_TIMEOUT_MS);
+        }
+    }
+    return MSI_OK;
+}
+
+static int submit_all(msi_dev *d)
+{
+    atomic_store(&d->draining, 0);
+    for (int i = 0; i < d->num_xfers; i++) {
+        int r = libusb_submit_transfer(d->xfers[i]);
+        if (r == 0) atomic_fetch_add(&d->active, 1);
+        else if (r == LIBUSB_ERROR_NO_DEVICE) { atomic_store(&d->device_lost, 1); break; }
+    }
+    if (atomic_load(&d->active) > 0) return MSI_OK;
+    return atomic_load(&d->device_lost) ? MSI_ERR_NO_DEVICE : MSI_ERR_USB;
+}
+
+/* Cancel everything in flight and wait (bounded) for the callbacks. */
+static void drain(msi_dev *d)
+{
+    atomic_store(&d->draining, 1);
+    for (int i = 0; i < NUM_TRANSFERS; i++)
+        if (d->xfers[i]) libusb_cancel_transfer(d->xfers[i]);
+    uint64_t t0 = now_ms();
+    while (atomic_load(&d->active) > 0 && now_ms() - t0 < DRAIN_TIMEOUT_MS) {
+        struct timeval tv = { 0, 50000 };
+        libusb_handle_events_timeout_completed(d->ctx, &tv, NULL);
+    }
+    if (atomic_load(&d->active) > 0)
+        dbg(d, 1, "drain timed out with %d transfers outstanding", atomic_load(&d->active));
+}
+
+static void reset_stream_state(msi_dev *d)
+{
+    d->carry_len = 0;
+    memset(&d->seq, 0, sizeof d->seq);
+    atomic_store(&d->got_data, 0);
+    atomic_store(&d->last_data_ms, now_ms());
+}
+
+static int stream_alt(const msi_dev *d)
+{
+    if (d->alt_override >= 0) return d->alt_override;
+    return d->xfer_mode == MSI_XFER_BULK ? 3 : 1;
+}
+
+/* Bring the hardware from idle to streaming-ready. Caller holds d->lock. */
+static int hw_start(msi_dev *d)
+{
+    TRY(apply_adc(d));            /* configure while idle (alt 0) */
+    TRY(apply_tuner(d));
+    TRY(map_usb_err(libusb_set_interface_alt_setting(d->h, 0, stream_alt(d))));
+    return MSI_OK;
+}
+
+/* Bring the hardware back to idle; errors are ignored (the device may be gone). */
+static void hw_stop(msi_dev *d)
+{
+    if (atomic_load(&d->device_lost)) return;
+    usleep(20000);                          /* the device wants a pause before STOP */
+    vendor_cmd(d, REQ_STOP_STREAM);
+    wreg(d, 0x03, 0x010000);                /* sleep the USB interface / ADC */
+    libusb_set_interface_alt_setting(d->h, 0, 0);
+}
+
+/* ------------------------------------------------------------------------- */
+/* USB thread: events, watchdog, recovery                                     */
+
+static int restart_stream(msi_dev *d)
+{
+    atomic_store(&d->accepting, 0);
+    drain(d);
+    if (atomic_load(&d->device_lost)) return MSI_ERR_NO_DEVICE;
+
+    pthread_mutex_lock(&d->lock);
+    hw_stop(d);
+    int r = hw_start(d);
+    pthread_mutex_unlock(&d->lock);
+    if (r) return r;
+
+    reset_stream_state(d);
+    TRY(submit_all(d));
+    atomic_store(&d->accepting, 1);
+    pthread_mutex_lock(&d->lock);
+    r = vendor_cmd(d, REQ_START_STREAM);
+    pthread_mutex_unlock(&d->lock);
+    return r;
+}
+
+/*
+ * The USB thread must resubmit isochronous transfers on time even when the
+ * host is busy, otherwise the controller drops whole transfers ("not sent").
+ * Ask the OS for the most responsive scheduling it will give an unprivileged
+ * process.
+ */
+static void raise_thread_priority(msi_dev *d)
+{
+#if defined(__APPLE__)
+    int r = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    if (d->rt_policy) {
+        /* time-constraint (real-time) policy: period 2 ms, up to 1 ms of work */
+        mach_timebase_info_data_t tb;
+        mach_timebase_info(&tb);
+        double ms = 1e6 * (double)tb.denom / (double)tb.numer;
+        thread_time_constraint_policy_data_t pol = {
+            .period = (uint32_t)(2 * ms), .computation = (uint32_t)(0.5 * ms),
+            .constraint = (uint32_t)(1 * ms), .preemptible = 1 };
+        kern_return_t kr = thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY,
+                                             (thread_policy_t)&pol, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+        dbg(d, 1, "USB thread: QoS %d, real-time policy %s", r, kr == KERN_SUCCESS ? "on" : "refused");
+    } else {
+        dbg(d, 1, "USB thread: QoS user-interactive (%d)", r);
+    }
+#elif defined(__linux__)
+    struct sched_param sp = { .sched_priority = 10 };
+    int r = pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+    dbg(d, 1, "USB thread: SCHED_FIFO %s", r == 0 ? "on" : "refused (needs CAP_SYS_NICE)");
+#else
+    (void)d;
+#endif
+}
+
+static void *usb_thread(void *arg)
+{
+    msi_dev *d = arg;
+    raise_thread_priority(d);
+
+    while (!atomic_load(&d->stop_req)) {
+        struct timeval tv = { 0, 100000 };
+        libusb_handle_events_timeout_completed(d->ctx, &tv, NULL);
+
+        if (atomic_load(&d->device_lost)) {
+            set_state(d, MSI_STATE_DISCONNECTED);
+            fire(d, MSI_EVENT_DISCONNECTED);
+            break;
+        }
+
+        int st = atomic_load(&d->state);
+        if (atomic_load(&d->got_data)) {
+            if (st == MSI_STATE_RECOVERING) {
+                set_state(d, MSI_STATE_STREAMING);
+                d->st_restarts++;
+                fire(d, MSI_EVENT_RECOVERED);
+            }
+            d->wd_consecutive = 0;
+        }
+
+        if (d->wd_timeout_ms && now_ms() - atomic_load(&d->last_data_ms) > d->wd_timeout_ms) {
+            d->st_stalls++;
+            if (d->wd_consecutive >= d->wd_max_restarts) {
+                set_state(d, MSI_STATE_FAILED);
+                fire(d, MSI_EVENT_FAILED);
+                break;
+            }
+            d->wd_consecutive++;
+            set_state(d, MSI_STATE_RECOVERING);
+            fire(d, MSI_EVENT_STALL);
+            int r = restart_stream(d);
+            dbg(d, 1, "restart %u/%u: %s", d->wd_consecutive, d->wd_max_restarts, msi_strerror(r));
+            if (r == MSI_ERR_NO_DEVICE) {
+                set_state(d, MSI_STATE_DISCONNECTED);
+                fire(d, MSI_EVENT_DISCONNECTED);
+                break;
+            }
+        }
+    }
+
+    atomic_store(&d->accepting, 0);
+    drain(d);
+    return NULL;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Streaming API                                                              */
+
 int msi_start_rx(msi_dev *d, msi_rx_cb cb, void *ctx)
 {
     if (!d) return MSI_ERR_ARG;
-    if (atomic_load(&d->running)) return MSI_ERR_BUSY;
-
-    int alt = d->xfer_mode == MSI_XFER_BULK ? 3 : 1;
-    if (libusb_set_interface_alt_setting(d->h, 0, alt) != 0)
-        return MSI_ERR_USB;
-
-    int r = set_adc(d);
-    if (!r) r = set_tuner(d);
-    if (r) return r;
-
-    size_t xfer_len;
-    int iso_pkt = 0;
-    if (d->xfer_mode == MSI_XFER_ISOC) {
-        iso_pkt = libusb_get_max_iso_packet_size(libusb_get_device(d->h), EP_RX);
-        if (iso_pkt <= 0) iso_pkt = 3 * BLOCK_SIZE;
-        xfer_len = (size_t)iso_pkt * ISO_PACKETS;
-    } else {
-        xfer_len = BULK_XFER_SIZE;
+    pthread_mutex_lock(&d->lock);
+    int r = MSI_OK;
+    if (atomic_load(&d->state) == MSI_STATE_DISCONNECTED || atomic_load(&d->device_lost)) {
+        r = MSI_ERR_NO_DEVICE;
+        goto out;
     }
+    if (d->thread_running) { r = MSI_ERR_BUSY; goto out; }
 
-    /* worst case: every byte is payload of 8-bit samples -> 1 int16 per byte, plus one carried block */
-    d->out = malloc((xfer_len + BLOCK_SIZE) * sizeof(int16_t));
-    if (!d->out) return MSI_ERR_NOMEM;
-
-    for (int i = 0; i < NUM_TRANSFERS; i++) {
-        d->bufs[i]  = malloc(xfer_len);
-        d->xfers[i] = libusb_alloc_transfer(d->xfer_mode == MSI_XFER_ISOC ? ISO_PACKETS : 0);
-        if (!d->bufs[i] || !d->xfers[i]) { free_xfers(d); return MSI_ERR_NOMEM; }
-        if (d->xfer_mode == MSI_XFER_ISOC) {
-            libusb_fill_iso_transfer(d->xfers[i], d->h, EP_RX, d->bufs[i], (int)xfer_len,
-                                     ISO_PACKETS, xfer_done, d, 1000);
-            libusb_set_iso_packet_lengths(d->xfers[i], (unsigned)iso_pkt);
-        } else {
-            libusb_fill_bulk_transfer(d->xfers[i], d->h, EP_RX, d->bufs[i], (int)xfer_len,
-                                      xfer_done, d, 1000);
-        }
-    }
+    if ((r = hw_start(d)) != MSI_OK) goto out;
+    if ((r = alloc_xfers(d, stream_alt(d))) != MSI_OK) { hw_stop(d); goto out; }
 
     d->cb = cb;
     d->cb_ctx = ctx;
-    d->carry_len = 0;
-    d->have_seq = 0;
-    atomic_store(&d->running, 1);
-    atomic_store(&d->active_xfers, 0);
+    d->wd_consecutive = 0;
+    d->st_samples = d->st_usb_err = d->st_stalls = d->st_restarts = 0;   /* stats are per run */
+    d->st_lost = d->st_gaps = d->st_resyncs = d->st_stale = d->st_startup = 0;
+    reset_stream_state(d);
+    atomic_store(&d->stop_req, 0);
+    atomic_store(&d->accepting, 0);
+    atomic_store(&d->active, 0);
 
-    for (int i = 0; i < NUM_TRANSFERS; i++) {
-        if (libusb_submit_transfer(d->xfers[i]) == 0)
-            atomic_fetch_add(&d->active_xfers, 1);
+    if ((r = submit_all(d)) != MSI_OK) { drain(d); free_xfers(d); hw_stop(d); goto out; }
+    set_state(d, MSI_STATE_STREAMING);
+    if (pthread_create(&d->thread, NULL, usb_thread, d) != 0) {
+        drain(d); free_xfers(d); hw_stop(d);
+        set_state(d, MSI_STATE_IDLE);
+        r = MSI_ERR_THREAD;
+        goto out;
     }
-    if (atomic_load(&d->active_xfers) == 0) {
-        atomic_store(&d->running, 0);
-        free_xfers(d);
-        return MSI_ERR_USB;
-    }
-
-    if (pthread_create(&d->thread, NULL, event_thread, d) != 0) {
-        atomic_store(&d->running, 0);
-        for (int i = 0; i < NUM_TRANSFERS; i++) libusb_cancel_transfer(d->xfers[i]);
-        while (atomic_load(&d->active_xfers) > 0) {
-            struct timeval tv = { 0, 100000 };
-            libusb_handle_events_timeout_completed(d->ctx, &tv, NULL);
-        }
-        free_xfers(d);
-        return MSI_ERR_THREAD;
-    }
+    d->thread_running = 1;
 
     atomic_store(&d->accepting, 1);
-    if (vendor_cmd(d, REQ_START_STREAM) != MSI_OK) {
+    if ((r = vendor_cmd(d, REQ_START_STREAM)) != MSI_OK) {
+        pthread_mutex_unlock(&d->lock);
         msi_stop_rx(d);
-        return MSI_ERR_USB;
+        return r;
     }
-    return MSI_OK;
+out:
+    pthread_mutex_unlock(&d->lock);
+    return r;
 }
 
 int msi_stop_rx(msi_dev *d)
 {
     if (!d) return MSI_ERR_ARG;
-    if (!atomic_load(&d->running)) return MSI_ERR_BUSY;
+    if (!d->thread_running) return MSI_OK;
 
-    atomic_store(&d->running, 0);
-    atomic_store(&d->accepting, 0);
-    for (int i = 0; i < NUM_TRANSFERS; i++)
-        if (d->xfers[i]) libusb_cancel_transfer(d->xfers[i]);
+    atomic_store(&d->stop_req, 1);
     pthread_join(d->thread, NULL);
-    free_xfers(d);
+    d->thread_running = 0;
 
-    usleep(20000);  /* the device needs a moment before it accepts STOP */
-    vendor_cmd(d, REQ_STOP_STREAM);
-    wreg(d, 0x03, 0x010000);  /* put the USB interface / ADC to sleep */
-    libusb_set_interface_alt_setting(d->h, 0, 0);
+    pthread_mutex_lock(&d->lock);
+    free_xfers(d);
+    hw_stop(d);
+    set_state(d, atomic_load(&d->device_lost) ? MSI_STATE_DISCONNECTED : MSI_STATE_IDLE);
+    pthread_mutex_unlock(&d->lock);
     return MSI_OK;
 }
 
-void msi_get_stats(const msi_dev *d, msi_stats_t *s)
+msi_state_t msi_get_state(msi_dev *d) { return d ? (msi_state_t)atomic_load(&d->state) : MSI_STATE_IDLE; }
+
+void msi_get_stats(msi_dev *d, msi_stats_t *s)
 {
     if (!d || !s) return;
     s->samples      = d->st_samples;
     s->samples_lost = d->st_lost;
     s->gap_events   = d->st_gaps;
-    s->usb_errors   = d->st_usb_err;
     s->resyncs      = d->st_resyncs;
+    s->stale_blocks = d->st_stale;
+    s->startup_blocks = d->st_startup;
+    s->usb_errors   = d->st_usb_err;
+    s->stalls       = d->st_stalls;
+    s->restarts     = d->st_restarts;
 }
 
-/* ------------------------------------------------------------------------- */
-/* Public configuration                                                       */
-
-int msi_set_sample_rate(msi_dev *d, uint32_t rate)
+void msi_set_event_callback(msi_dev *d, msi_event_cb cb, void *ctx)
 {
-    if (!d || rate < RATE_MIN || rate > RATE_MAX) return MSI_ERR_ARG;
-    if (atomic_load(&d->running)) return MSI_ERR_BUSY;
-    msi_format_t f = resolve_format(d->fmt_req, rate);
-    if (rate > fmt_max_rate(f)) return MSI_ERR_ARG;
-    d->rate = rate;
-    d->fmt = f;
+    if (!d) return;
+    pthread_mutex_lock(&d->lock);
+    d->ev_cb = cb;
+    d->ev_ctx = ctx;
+    pthread_mutex_unlock(&d->lock);
+}
+
+int msi_set_watchdog(msi_dev *d, unsigned timeout_ms, unsigned max_restarts)
+{
+    if (!d || (timeout_ms && timeout_ms < 100)) return MSI_ERR_ARG;
+    pthread_mutex_lock(&d->lock);
+    d->wd_timeout_ms = timeout_ms;
+    d->wd_max_restarts = max_restarts;
+    pthread_mutex_unlock(&d->lock);
     return MSI_OK;
 }
 
-uint32_t msi_get_sample_rate(const msi_dev *d) { return d ? d->rate : 0; }
+/* ------------------------------------------------------------------------- */
+/* Configuration API                                                          */
+
+int msi_set_sample_rate(msi_dev *d, uint32_t rate)
+{
+    if (!d || rate < MSI_RATE_MIN || rate > MSI_RATE_MAX) return MSI_ERR_ARG;
+    int r = MSI_OK;
+    pthread_mutex_lock(&d->lock);
+    msi_format_t f = msi_core_resolve_format(d->fmt_req, rate);
+    if (is_streaming(d))                          r = MSI_ERR_BUSY;
+    else if (rate > msi_core_format_max_rate(f))  r = MSI_ERR_ARG;
+    else { d->rate = rate; d->fmt = f; refresh_derived(d); }
+    pthread_mutex_unlock(&d->lock);
+    return r;
+}
+
+uint32_t msi_get_sample_rate(msi_dev *d) { return d ? d->rate : 0; }
+double   msi_get_actual_sample_rate(msi_dev *d) { return d ? d->actual_rate : 0; }
 
 int msi_set_format(msi_dev *d, msi_format_t fmt)
 {
     if (!d || fmt < MSI_FMT_AUTO || fmt > MSI_FMT_8BIT) return MSI_ERR_ARG;
-    if (atomic_load(&d->running)) return MSI_ERR_BUSY;
-    msi_format_t f = resolve_format(fmt, d->rate);
-    if (d->rate > fmt_max_rate(f)) return MSI_ERR_ARG;
-    d->fmt_req = fmt;
-    d->fmt = f;
-    return MSI_OK;
-}
-
-msi_format_t msi_get_format(const msi_dev *d) { return d ? d->fmt : MSI_FMT_AUTO; }
-
-int msi_set_frequency(msi_dev *d, uint64_t f)
-{
-    if (!d || !band_for(f) || f < 100000) return MSI_ERR_ARG;
-    uint64_t old = d->freq_req;
-    d->freq_req = f;
-    if (!atomic_load(&d->running))
-        return MSI_OK;   /* applied on start */
-    int r = set_tuner(d);
-    if (r) d->freq_req = old;
+    int r = MSI_OK;
+    pthread_mutex_lock(&d->lock);
+    msi_format_t f = msi_core_resolve_format(fmt, d->rate);
+    if (is_streaming(d))                              r = MSI_ERR_BUSY;
+    else if (d->rate > msi_core_format_max_rate(f))   r = MSI_ERR_ARG;
+    else { d->fmt_req = fmt; d->fmt = f; refresh_derived(d); }
+    pthread_mutex_unlock(&d->lock);
     return r;
 }
 
-uint64_t msi_get_frequency(const msi_dev *d) { return d ? d->freq_actual : 0; }
+msi_format_t msi_get_format(msi_dev *d) { return d ? d->fmt : MSI_FMT_AUTO; }
+
+int msi_set_frequency(msi_dev *d, uint64_t f)
+{
+    if (!d || !msi_core_band_for(f)) return MSI_ERR_ARG;
+    int r = MSI_OK;
+    pthread_mutex_lock(&d->lock);
+    uint64_t old = d->freq;
+    d->freq = f;
+    if (is_streaming(d)) r = apply_tuner(d);
+    else                 refresh_derived(d);
+    if (r) d->freq = old;
+    pthread_mutex_unlock(&d->lock);
+    return r;
+}
+
+uint64_t msi_get_frequency(msi_dev *d) { return d ? d->freq : 0; }
+double   msi_get_actual_frequency(msi_dev *d) { return d ? d->actual_freq : 0; }
+
+int msi_set_ppm(msi_dev *d, double ppm)
+{
+    if (!d || !(ppm >= -200 && ppm <= 200)) return MSI_ERR_ARG;
+    int r = MSI_OK;
+    pthread_mutex_lock(&d->lock);
+    d->ppm = ppm;
+    /* tuning follows immediately; the ADC clock change applies at the next start */
+    if (is_streaming(d)) r = apply_tuner(d);
+    refresh_derived(d);
+    pthread_mutex_unlock(&d->lock);
+    return r;
+}
+
+double msi_get_ppm(msi_dev *d) { return d ? d->ppm : 0; }
 
 int msi_set_bandwidth(msi_dev *d, uint32_t bw)
 {
-    if (!d || bw > 8000000) return MSI_ERR_ARG;
+    if (!d || msi_core_pick_bandwidth(bw, 0, NULL, NULL) != MSI_OK) return MSI_ERR_ARG;
+    int r = MSI_OK;
+    pthread_mutex_lock(&d->lock);
     d->bw_req = bw;
-    if (!atomic_load(&d->running)) { pick_bw(d); return MSI_OK; }
-    return set_tuner(d);
+    if (is_streaming(d)) r = apply_tuner(d);
+    else                 refresh_derived(d);
+    pthread_mutex_unlock(&d->lock);
+    return r;
 }
 
-uint32_t msi_get_bandwidth(const msi_dev *d) { return d ? d->bw : 0; }
+uint32_t msi_get_bandwidth(msi_dev *d) { return d ? d->bw : 0; }
 
 int msi_set_gain_reduction(msi_dev *d, int lna_on, int mixer_on, int bb)
 {
     if (!d || bb < 0 || bb > 59) return MSI_ERR_ARG;
+    int r = MSI_OK;
+    pthread_mutex_lock(&d->lock);
     d->lna_gr = lna_on ? 1 : 0;
     d->mixer_gr = mixer_on ? 1 : 0;
     d->bb_gr = bb;
-    if (!atomic_load(&d->running)) return MSI_OK;
-    const struct band *b = band_for(d->freq_req);
-    return b ? set_gain_regs(d, b) : MSI_ERR_ARG;
+    if (is_streaming(d)) r = apply_gain(d, msi_core_band_for(d->freq));
+    pthread_mutex_unlock(&d->lock);
+    return r;
 }
 
-/* 0..102 dB; spend baseband first, then mixer, then LNA. */
 int msi_set_gain(msi_dev *d, int gain)
 {
+    int l, m, b;
     if (!d) return MSI_ERR_ARG;
-    if (gain < 0) gain = 0;
-    if (gain > 102) gain = 102;
-    int gr = 102 - gain, lna = 0, mix = 0;
-    if (gr > 59) { mix = 1; gr -= 19; }
-    if (gr > 59) { lna = 1; gr -= 24; }
-    if (gr > 59) gr = 59;
-    return msi_set_gain_reduction(d, lna, mix, gr);
+    msi_core_gain_split(gain, &l, &m, &b);
+    return msi_set_gain_reduction(d, l, m, b);
 }
 
-int msi_get_gain(const msi_dev *d)
+int msi_get_gain(msi_dev *d)
 {
-    if (!d) return 0;
-    return 102 - d->bb_gr - 19 * d->mixer_gr - 24 * d->lna_gr;
+    return d ? 102 - d->bb_gr - 19 * d->mixer_gr - 24 * d->lna_gr : 0;
 }
 
 int msi_set_transfer(msi_dev *d, msi_xfer_t mode)
 {
     if (!d || (mode != MSI_XFER_ISOC && mode != MSI_XFER_BULK)) return MSI_ERR_ARG;
-    if (atomic_load(&d->running)) return MSI_ERR_BUSY;
-    d->xfer_mode = mode;
-    return MSI_OK;
+    int r = MSI_OK;
+    pthread_mutex_lock(&d->lock);
+    if (is_streaming(d)) r = MSI_ERR_BUSY;
+    else d->xfer_mode = mode;
+    pthread_mutex_unlock(&d->lock);
+    return r;
 }
 
 /* ------------------------------------------------------------------------- */
 /* Discovery and lifetime                                                     */
 
-int msi_device_count(void)
+static int is_msi(libusb_device *dev)
 {
-    libusb_context *ctx;
-    libusb_device **list;
-    int count = 0;
-    if (libusb_init(&ctx) != 0) return 0;
-    ssize_t n = libusb_get_device_list(ctx, &list);
-    for (ssize_t i = 0; i < n; i++) {
-        struct libusb_device_descriptor dd;
-        if (libusb_get_device_descriptor(list[i], &dd) == 0 &&
-            dd.idVendor == MSI_VID && dd.idProduct == MSI_PID)
-            count++;
-    }
-    if (n >= 0) libusb_free_device_list(list, 1);
-    libusb_exit(ctx);
-    return count;
+    struct libusb_device_descriptor dd;
+    return libusb_get_device_descriptor(dev, &dd) == 0 && dd.idVendor == MSI_VID && dd.idProduct == MSI_PID;
 }
 
-int msi_open(msi_dev **out, unsigned index)
+static void describe(libusb_device *dev, msi_device_info_t *info)
+{
+    uint8_t ports[8];
+    memset(info, 0, sizeof *info);
+    info->bus = libusb_get_bus_number(dev);
+    info->address = libusb_get_device_address(dev);
+    info->vid = MSI_VID;
+    info->pid = MSI_PID;
+    int n = libusb_get_port_numbers(dev, ports, (int)sizeof ports);
+    int off = snprintf(info->path, sizeof info->path, "%u", info->bus);
+    for (int i = 0; i < n && off > 0 && off < (int)sizeof info->path; i++)
+        off += snprintf(info->path + off, sizeof info->path - (size_t)off, "%c%u", i ? '.' : '-', ports[i]);
+}
+
+int msi_list_devices(msi_device_info_t *list, int max)
+{
+    libusb_context *ctx;
+    libusb_device **devs;
+    int count = 0;
+    if (libusb_init(&ctx) != 0) return MSI_ERR_USB;
+    ssize_t n = libusb_get_device_list(ctx, &devs);
+    for (ssize_t i = 0; i < n; i++) {
+        if (!is_msi(devs[i])) continue;
+        if (list && count < max) describe(devs[i], &list[count]);
+        count++;
+    }
+    if (n >= 0) libusb_free_device_list(devs, 1);
+    libusb_exit(ctx);
+    return n < 0 ? MSI_ERR_USB : count;
+}
+
+int msi_device_count(void)
+{
+    int n = msi_list_devices(NULL, 0);
+    return n < 0 ? 0 : n;
+}
+
+static void destroy(msi_dev *d)
+{
+    if (d->h) libusb_close(d->h);
+    if (d->ctx) libusb_exit(d->ctx);
+    pthread_mutex_destroy(&d->lock);
+    free(d);
+}
+
+/* Open by index (path == NULL) or by topology path. */
+static int open_common(msi_dev **out, unsigned index, const char *path, int attempt)
 {
     if (!out) return MSI_ERR_ARG;
     *out = NULL;
 
     msi_dev *d = calloc(1, sizeof *d);
     if (!d) return MSI_ERR_NOMEM;
-    if (libusb_init(&d->ctx) != 0) { free(d); return MSI_ERR_USB; }
+    pthread_mutex_init(&d->lock, NULL);
+    if (libusb_init(&d->ctx) != 0) { d->ctx = NULL; destroy(d); return MSI_ERR_USB; }
 
-    libusb_device **list;
+    libusb_device **devs;
     libusb_device *found = NULL;
     unsigned seen = 0;
-    ssize_t n = libusb_get_device_list(d->ctx, &list);
-    for (ssize_t i = 0; i < n; i++) {
-        struct libusb_device_descriptor dd;
-        if (libusb_get_device_descriptor(list[i], &dd) == 0 &&
-            dd.idVendor == MSI_VID && dd.idProduct == MSI_PID) {
-            if (seen++ == index) { found = list[i]; break; }
-        }
+    ssize_t n = libusb_get_device_list(d->ctx, &devs);
+    for (ssize_t i = 0; i < n && !found; i++) {
+        if (!is_msi(devs[i])) continue;
+        msi_device_info_t info;
+        describe(devs[i], &info);
+        if (path ? strcmp(path, info.path) == 0 : seen == index) { found = devs[i]; d->info = info; }
+        seen++;
     }
     int r = MSI_ERR_NOT_FOUND;
-    if (found)
-        r = libusb_open(found, &d->h) == 0 ? MSI_OK : MSI_ERR_USB;
-    if (n >= 0) libusb_free_device_list(list, 1);
-    if (r) { libusb_exit(d->ctx); free(d); return r; }
+    if (found) r = map_usb_err(libusb_open(found, &d->h));
+    if (n >= 0) libusb_free_device_list(devs, 1);
+    if (r) { d->h = NULL; destroy(d); return r; }
 
-    if (libusb_kernel_driver_active(d->h, 0) == 1)
-        libusb_detach_kernel_driver(d->h, 0);
-    if (libusb_claim_interface(d->h, 0) != 0) {
-        libusb_close(d->h);
-        libusb_exit(d->ctx);
-        free(d);
-        return MSI_ERR_USB;
-    }
+    libusb_set_auto_detach_kernel_driver(d->h, 1);   /* Linux: in-tree msi2500 module */
+    if ((r = map_usb_err(libusb_claim_interface(d->h, 0))) != MSI_OK) { destroy(d); return r; }
     libusb_set_interface_alt_setting(d->h, 0, 0);
 
-    d->debug_seq = getenv("MSI_DEBUG_SEQ") != NULL;
+    const char *e;
+    d->debug         = (e = getenv("MSI_DEBUG")) ? atoi(e) : 0;
+    d->reg8_override = (e = getenv("MSI_REG8")) ? strtol(e, NULL, 16) : -1;
+    d->alt_override  = (e = getenv("MSI_ALT")) ? atoi(e) : -1;
+    d->extra_regs    = getenv("MSI_EXTRA_REGS");
+    d->iso_packets   = (e = getenv("MSI_ISO_PACKETS")) ? atoi(e) : ISO_PACKETS_DEF;
+    d->num_xfers     = (e = getenv("MSI_NUM_XFERS")) ? atoi(e) : NUM_XFERS_DEF;
+    d->rt_policy     = (e = getenv("MSI_RT")) ? atoi(e) : 1;
+    if (d->iso_packets < 1 || d->iso_packets > 512) d->iso_packets = ISO_PACKETS_DEF;
+    if (d->num_xfers < 2 || d->num_xfers > NUM_TRANSFERS) d->num_xfers = NUM_XFERS_DEF;
+
+    /*
+     * Health check with a harmless write (ADC sleep). A wedged control
+     * endpoint gets one USB reset; if the device re-enumerates instead, it is
+     * opened again from scratch.
+     */
+    if (wreg(d, 0x03, 0x010000) != MSI_OK) {
+        dbg(d, 1, "control endpoint not responding, resetting device");
+        libusb_release_interface(d->h, 0);
+        int rr = libusb_reset_device(d->h);
+        if (rr == 0 && libusb_claim_interface(d->h, 0) == 0 &&
+            libusb_set_interface_alt_setting(d->h, 0, 0) == 0 &&
+            wreg(d, 0x03, 0x010000) == MSI_OK) {
+            dbg(d, 1, "device recovered after reset");
+        } else {
+            destroy(d);
+            if (attempt < 1) {
+                usleep(1000000);   /* allow re-enumeration */
+                return open_common(out, index, path, attempt + 1);
+            }
+            return MSI_ERR_USB;
+        }
+    }
+
     d->fmt_req   = MSI_FMT_AUTO;
     d->rate      = 2048000;
-    d->fmt       = resolve_format(d->fmt_req, d->rate);
-    d->freq_req  = 100000000ULL;
+    d->fmt       = msi_core_resolve_format(d->fmt_req, d->rate);
+    d->freq      = 100000000ULL;
     d->xfer_mode = MSI_XFER_ISOC;
-    msi_set_gain(d, 50);
-    pick_bw(d);
+    d->wd_timeout_ms   = DEFAULT_WATCHDOG_MS;
+    d->wd_max_restarts = DEFAULT_MAX_RESTARTS;
+    msi_core_gain_split(50, &d->lna_gr, &d->mixer_gr, &d->bb_gr);
+    refresh_derived(d);
+    set_state(d, MSI_STATE_IDLE);
 
     *out = d;
+    return MSI_OK;
+}
+
+int msi_open(msi_dev **out, unsigned index) { return open_common(out, index, NULL, 0); }
+
+int msi_open_path(msi_dev **out, const char *path)
+{
+    if (!path) return MSI_ERR_ARG;
+    return open_common(out, 0, path, 0);
+}
+
+int msi_get_device_info(msi_dev *d, msi_device_info_t *info)
+{
+    if (!d || !info) return MSI_ERR_ARG;
+    *info = d->info;
     return MSI_OK;
 }
 
 void msi_close(msi_dev *d)
 {
     if (!d) return;
-    if (atomic_load(&d->running))
-        msi_stop_rx(d);
-    tuner_write(d, 0x000000);  /* tuner standby */
-    libusb_release_interface(d->h, 0);
-    libusb_close(d->h);
-    libusb_exit(d->ctx);
-    free(d);
+    msi_stop_rx(d);
+    if (!atomic_load(&d->device_lost)) {
+        tuner_write(d, 0x000000);   /* tuner standby */
+        libusb_release_interface(d->h, 0);
+    }
+    destroy(d);
 }
+
+/* ------------------------------------------------------------------------- */
+
+const char *msi_version(void) { return MSI2500_VERSION; }
 
 const char *msi_strerror(int e)
 {
     switch (e) {
-    case MSI_OK:            return "ok";
-    case MSI_ERR_USB:       return "USB transfer failed";
-    case MSI_ERR_NOT_FOUND: return "device not found";
-    case MSI_ERR_ARG:       return "argument out of range";
-    case MSI_ERR_BUSY:      return "invalid while streaming state";
-    case MSI_ERR_NOMEM:     return "out of memory";
-    case MSI_ERR_THREAD:    return "could not start USB thread";
-    default:                return "unknown error";
+    case MSI_OK:              return "success";
+    case MSI_ERR_USB:         return "USB operation failed";
+    case MSI_ERR_NOT_FOUND:   return "device not found";
+    case MSI_ERR_ARG:         return "argument out of range";
+    case MSI_ERR_BUSY:        return "not allowed while streaming";
+    case MSI_ERR_NOMEM:       return "out of memory";
+    case MSI_ERR_THREAD:      return "could not start USB thread";
+    case MSI_ERR_NO_DEVICE:   return "device disconnected";
+    case MSI_ERR_ACCESS:      return "access denied or device in use";
+    case MSI_ERR_UNSUPPORTED: return "not supported by this hardware";
+    default:                  return "unknown error";
     }
 }
