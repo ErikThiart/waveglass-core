@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Erik Thiart
 /*
  * msi_psd - averaged power spectrum of a cs16 capture.
  *

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Erik Thiart
 /*
  * libmsi2500 - userspace driver for Mirics MSi2500 / MSi001 USB SDR receivers.
  *

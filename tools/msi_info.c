@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Erik Thiart
 /*
  * msi_info - dump the USB descriptors of attached MSi2500 based receivers.
  *

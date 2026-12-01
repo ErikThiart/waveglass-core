@@ -59,6 +59,10 @@ msi_close(dev);
 
 Protocol notes, the lab notebook and sources are in [`docs/research/`](docs/research/). The driver is an independent implementation. Existing open-source drivers were read for hardware facts only, and no code was copied (see [`docs/research/sources.md`](docs/research/sources.md)).
 
+## License
+
+MIT. See [`LICENSE`](LICENSE).
+
 ## Author
 
 Erik Thiart, [ErikThiart.com](https://erikthiart.com)

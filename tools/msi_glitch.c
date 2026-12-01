@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Erik Thiart
 /*
  * msi_glitch - look for driver-induced discontinuities in a cs16 capture.
  *

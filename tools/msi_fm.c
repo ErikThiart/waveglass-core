@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Erik Thiart
 /*
  * msi_fm - demodulate wideband FM from a cs16 capture into a WAV file.
  *

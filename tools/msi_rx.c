@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Erik Thiart
 /*
  * msi_rx - capture IQ from an MSi2500 receiver to a file.
  *
