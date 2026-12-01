@@ -61,6 +61,30 @@ jobs:
             LD_LIBRARY_PATH=$PWD/stage/usr/local/lib /tmp/consumer
           fi
 
+  swiftpm:
+    name: Swift package
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: brew install libusb pkg-config
+      - name: swift build
+        run: swift build -v 2>&1 | tail -20
+      - name: Use from Swift
+        run: |
+          mkdir -p /tmp/consumer/Sources/consumer
+          cat > /tmp/consumer/Package.swift <<EOF
+          // swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(name: "consumer", platforms: [.macOS(.v12)],
+            dependencies: [.package(path: "$GITHUB_WORKSPACE")],
+            targets: [.executableTarget(name: "consumer", dependencies: [.product(name: "MSI2500", package: "msi2500-sdr")])])
+          EOF
+          cat > /tmp/consumer/Sources/consumer/main.swift <<'EOF'
+          import MSI2500
+          print("libmsi2500", String(cString: msi_version()), "devices:", msi_device_count())
+          EOF
+          cd /tmp/consumer && swift run
+
   universal:
     name: macOS universal (arm64 + x86_64) package
     runs-on: macos-latest

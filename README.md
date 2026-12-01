@@ -30,6 +30,8 @@ sudo make install # headers, libraries, pkg-config file and tools under /usr/loc
 
 The full API guide is in [`docs/API.md`](docs/API.md).
 
+Swift apps can depend on the repository directly with Swift Package Manager (product `MSI2500`, which needs libusb from Homebrew).
+
 ## Tools
 
 | Tool | Purpose |
