@@ -27,8 +27,13 @@ The first versioned release, and a release candidate for a stable 1.0 API.
 - `msi_stop_rx` can be called in any state and returns `MSI_OK` when not streaming.
 - `msi_get_frequency` returns the requested frequency. The synthesized value moved to `msi_get_actual_frequency`.
 
+### Verified
+- 60-minute soak at 8 MS/s: 28.8 billion samples, 0.0079 % loss (isolated 2 ms host-side drops), no stalls, flat memory.
+- Unplug during streaming: detected, clean shutdown, `MSI_ERR_NO_DEVICE` on restart, normal re-enumeration.
+
 ### Known issues
 - Bulk transfer mode delivers no data on the units tested. Isochronous transfers (the default) are unaffected.
+- On macOS, about 0.3–2 isochronous transfers per minute (2 ms each) can be dropped by the host controller under load. Each drop is detected and reported in the stats. Forcing 8-bit format below 9.2 MS/s makes this much worse.
 
 ## 0.1.0 (2026-12-01)
 - First working driver: tuning, gain, all sample formats, isochronous streaming, and capture and analysis tools.

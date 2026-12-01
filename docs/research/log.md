@@ -226,3 +226,20 @@ The crystal is **+1.35 ppm** with a repeatability of about ±0.3 ppm over 20 s. 
 - 200 live retune, gain and bandwidth changes at 2.8–6 ms each with zero errors
 - 25 start/stop cycles
 - watchdog: bulk mode stalls, restarts twice, then reports `FAILED`, and isochronous streaming works again straight after
+
+**8. Soak test, 60 minutes at 8 MS/s (12-bit), receiver through the Fresco USB hub.** 28,798,805,952 samples delivered with 0 stalls, 0 restarts and state STREAMING throughout. Loss was 0.0079 %: 142 events, each exactly one 2 ms transfer (16,128 samples), all with kernel status 0xE000400E ("not sent"). Host load average fell from about 7 to about 2 during the run. RSS stayed between 8.7 and 9.4 MB from minute 1 to minute 60, so there is no leak. *Pass.*
+
+**9. Residual drops against wire format** (3 minutes each, load average about 2):
+
+| Rate | Format | USB packet fill | Transfers dropped in 3 min |
+|---|---|---|---|
+| 8 MS/s | 12-bit | about 3 blocks every microframe | 1 |
+| 8 MS/s | 8-bit | about 2 blocks, varies by microframe | **90** |
+| 6 MS/s | 14-bit | about 3 blocks | 3 |
+| 6 MS/s | 12-bit | about 2.2 blocks, varies | 6 |
+| 2.4 MS/s | 14-bit | about 1.2 blocks, varies | 1 |
+
+- The "headroom" hypothesis is refuted. The least loaded configuration (8-bit at 8 MS/s) is by far the worst.
+- Formats whose packets vary in length from microframe to microframe drop more than ones that fill all three slots every microframe. The device appears to pad or vary its isochronous packet sizes, and the macOS host controller occasionally rejects a transfer when that happens.
+- `MSI_FMT_AUTO` already picks the deepest format for each rate and only uses 8-bit above 9.216 MS/s, where 8-bit packets are full again. Forcing 8-bit at lower rates is documented as not recommended.
+- The remaining background rate is about 0.3–2 drops per minute, independent of rate, and correlates with host load. *Next:* repeat with the receiver plugged straight into the iMac with no hub, to separate the Fresco hub's transaction translator from the host controller.

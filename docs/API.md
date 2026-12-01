@@ -69,7 +69,7 @@ Opening checks that the device answers a control request. If the control endpoin
 | `msi_set_gain_reduction` | LNA on/off (24 dB), mixer on/off (19 dB), baseband 0–59 dB | live |
 | `msi_set_ppm` | ±200 ppm | tuning is live; sample rate applies at the next start |
 
-`AUTO` format picks the deepest format the rate allows: 14-bit up to 6.048 MS/s, 12-bit up to 8.064, 10+2-bit up to 9.216, and 8-bit up to 12.096.
+`AUTO` format picks the deepest format the rate allows: 14-bit up to 6.048 MS/s, 12-bit up to 8.064, 10+2-bit up to 9.216, and 8-bit up to 12.096. Keep `AUTO`. Forcing 8-bit below 9.2 MS/s produced about 30 times more dropped USB transfers on macOS (research log, 2026-12-01 night, item 9).
 
 The `msi_get_actual_*` getters return what the synthesizers really produce. Tuning resolution is below 1 Hz up to 960 MHz and about 4 Hz in L-band. Sample-rate resolution is below 1 Hz.
 
