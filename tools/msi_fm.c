@@ -173,7 +173,7 @@ int main(int argc, char **argv)
     double bpow[NB] = { 0 };
     long bcount = 0;
     enum { MAXPH = 100000 };
-    static double ph[MAXPH], pw[MAXPH];
+    static double ph[MAXPH];
     long nph = 0;
     for (int b = 0; b < NB; b++) { bph[b] = 1; bstep[b] = cexp(-2.0 * I * M_PI * bfreq[b] / MID_RATE); }
 
@@ -258,7 +258,7 @@ int main(int argc, char **argv)
             for (int b = 0; b < NB; b++) { bacc[b] += demod * bph[b]; bph[b] *= bstep[b]; }
             if (++bcount == 2400) {
                 /* pilot phase per 10 ms block, for a frequency estimate */
-                if (nph < MAXPH) { ph[nph] = carg(bacc[0]); pw[nph] = cabs(bacc[0]); nph++; }
+                if (nph < MAXPH) ph[nph++] = carg(bacc[0]);
                 for (int b = 0; b < NB; b++) {
                     bpow[b] += creal(bacc[b]) * creal(bacc[b]) + cimag(bacc[b]) * cimag(bacc[b]);
                     bacc[b] = 0;
