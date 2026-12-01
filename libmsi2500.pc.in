@@ -1,6 +1,7 @@
-prefix=@PREFIX@
-libdir=@LIBDIR@
-includedir=@INCDIR@
+# Relocatable: paths are resolved from where this file is installed.
+prefix=${pcfiledir}/../..
+libdir=${prefix}/lib
+includedir=${prefix}/include
 
 Name: libmsi2500
 Description: Userspace driver for Mirics MSi2500/MSi001 USB SDR receivers
