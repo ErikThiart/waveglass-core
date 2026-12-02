@@ -6,6 +6,10 @@
  */
 #include "core.h"
 
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 #include <math.h>
 
 /* ------------------------------------------------------------------------- */
@@ -275,14 +279,35 @@ int msi_core_agc_step(int gain, float rms, float peak, float target)
     return g;
 }
 
+/*
+ * Hot paths (every sample at up to 12 MS/s). Sums are kept in 64-bit integers,
+ * which are exact and let the compiler and NEON work on many samples at once;
+ * a double accumulator would force one long dependent chain.
+ */
 void msi_core_iq_accumulate(msi_iq_sums_t *s, const int16_t *v, size_t n)
 {
-    double si = 0, sq = 0, sii = 0, sqq = 0, siq = 0;
-    for (size_t k = 0; k < n; k++) {
-        double i = v[2 * k], q = v[2 * k + 1];
+    int64_t si = 0, sq = 0, sii = 0, sqq = 0, siq = 0;
+    size_t k = 0;
+#if defined(__ARM_NEON)
+    int64x2_t asi = vdupq_n_s64(0), asq = asi, aii = asi, aqq = asi, aiq = asi;
+    for (; k + 8 <= n; k += 8) {
+        int16x8x2_t x = vld2q_s16(v + 2 * k);            /* val[0] = 8 x I, val[1] = 8 x Q */
+        int16x8_t i = x.val[0], q = x.val[1];
+        asi = vpadalq_s32(asi, vpaddlq_s16(i));
+        asq = vpadalq_s32(asq, vpaddlq_s16(q));
+        int16x4_t il = vget_low_s16(i), ih = vget_high_s16(i), ql = vget_low_s16(q), qh = vget_high_s16(q);
+        aii = vpadalq_s32(aii, vmull_s16(il, il)); aii = vpadalq_s32(aii, vmull_s16(ih, ih));
+        aqq = vpadalq_s32(aqq, vmull_s16(ql, ql)); aqq = vpadalq_s32(aqq, vmull_s16(qh, qh));
+        aiq = vpadalq_s32(aiq, vmull_s16(il, ql)); aiq = vpadalq_s32(aiq, vmull_s16(ih, qh));
+    }
+    si = vaddvq_s64(asi); sq = vaddvq_s64(asq); sii = vaddvq_s64(aii); sqq = vaddvq_s64(aqq); siq = vaddvq_s64(aiq);
+#endif
+    for (; k < n; k++) {
+        int64_t i = v[2 * k], q = v[2 * k + 1];
         si += i; sq += q; sii += i * i; sqq += q * q; siq += i * q;
     }
-    s->n += (double)n; s->si += si; s->sq += sq; s->sii += sii; s->sqq += sqq; s->siq += siq;
+    s->n += (double)n; s->si += (double)si; s->sq += (double)sq;
+    s->sii += (double)sii; s->sqq += (double)sqq; s->siq += (double)siq;
 }
 
 void msi_core_iq_update(msi_iq_corr_t *c, const msi_iq_sums_t *s, float smoothing)
@@ -313,7 +338,26 @@ void msi_core_iq_apply(const msi_iq_corr_t *c, int16_t *v, size_t n)
 {
     if (!c->valid) return;
     const float mi = c->mi, mq = c->mq, a = c->a, b = c->b;
-    for (size_t k = 0; k < n; k++) {
+    size_t k = 0;
+#if defined(__ARM_NEON)
+    const float32x4_t vmi = vdupq_n_f32(mi), vmq = vdupq_n_f32(mq), va = vdupq_n_f32(a), vb = vdupq_n_f32(b);
+    const int32x4_t lo = vdupq_n_s32(-32767), hi = vdupq_n_s32(32767);
+    for (; k + 8 <= n; k += 8) {
+        int16x8x2_t x = vld2q_s16(v + 2 * k);
+        float32x4_t i0 = vsubq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(x.val[0]))), vmi);
+        float32x4_t i1 = vsubq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(x.val[0]))), vmi);
+        float32x4_t q0 = vsubq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(x.val[1]))), vmq);
+        float32x4_t q1 = vsubq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(x.val[1]))), vmq);
+        q0 = vmulq_f32(va, vfmaq_f32(q0, vb, i0));
+        q1 = vmulq_f32(va, vfmaq_f32(q1, vb, i1));
+        #define NARROW(f) vmovn_s32(vminq_s32(vmaxq_s32(vcvtnq_s32_f32(f), lo), hi))
+        x.val[0] = vcombine_s16(NARROW(i0), NARROW(i1));
+        x.val[1] = vcombine_s16(NARROW(q0), NARROW(q1));
+        #undef NARROW
+        vst2q_s16(v + 2 * k, x);
+    }
+#endif
+    for (; k < n; k++) {
         float i = v[2 * k] - mi, q = v[2 * k + 1] - mq;
         v[2 * k]     = clamp16(i);
         v[2 * k + 1] = clamp16(a * (q + b * i));

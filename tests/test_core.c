@@ -456,8 +456,36 @@ static void test_agc(void)
     }
 }
 
+/* The vectorised (NEON) paths must give exactly what the plain C loops give. */
+static void test_simd_matches_scalar(void)
+{
+    enum { N = 8 * 97 + 5 };   /* not a multiple of the vector width: tail handled too */
+    static int16_t v[2 * N], w[2 * N];
+    unsigned x = 12345;
+    for (int k = 0; k < 2 * N; k++) { x = x * 1103515245u + 12345u; v[k] = (int16_t)((int)(x >> 8) % 65535 - 32767); }
+    msi_iq_sums_t s; memset(&s, 0, sizeof s);
+    msi_core_iq_accumulate(&s, v, N);
+    double si = 0, sq = 0, sii = 0, sqq = 0, siq = 0;
+    for (int k = 0; k < N; k++) { double i = v[2*k], q = v[2*k+1]; si += i; sq += q; sii += i*i; sqq += q*q; siq += i*q; }
+    CHECK(s.si == si && s.sq == sq && s.sii == sii && s.sqq == sqq && s.siq == siq, "iq sums exact");
+    msi_iq_corr_t c = { .mi = 3.25f, .mq = -7.5f, .a = 1.07f, .b = -0.04f, .valid = 1 };
+    memcpy(w, v, sizeof v);
+    msi_core_iq_apply(&c, w, N);
+    int worst = 0;
+    for (int k = 0; k < N; k++) {
+        float i = v[2*k] - c.mi, q = c.a * ((v[2*k+1] - c.mq) + c.b * i);
+        long ri = lrintf(i), rq = lrintf(q);
+        ri = ri > 32767 ? 32767 : ri < -32767 ? -32767 : ri;
+        rq = rq > 32767 ? 32767 : rq < -32767 ? -32767 : rq;
+        int d = abs((int)(w[2*k] - ri)) + abs((int)(w[2*k+1] - rq));
+        if (d > worst) worst = d;
+    }
+    CHECK(worst <= 1, "iq apply matches scalar within 1 LSB (worst %d)", worst);
+}
+
 int main(void)
 {
+    test_simd_matches_scalar();
     test_agc();
     test_iq_correction();
     test_spurs();

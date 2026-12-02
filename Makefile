@@ -85,6 +85,12 @@ SAN := -fsanitize=address,undefined -fno-omit-frame-pointer
 $(BUILD)/test_core: tests/test_core.c src/core.c src/core.h include/msi2500.h | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -Wpedantic -O1 -g $(SAN) -Iinclude -o $@ tests/test_core.c src/core.c -lm
 
+$(BUILD)/bench_core: tests/bench_core.c src/core.c src/core.h include/msi2500.h | $(BUILD)
+	$(CC) -std=c11 -O2 $(ARCHFLAGS) -Iinclude -o $@ tests/bench_core.c src/core.c -lm
+
+bench: $(BUILD)/bench_core
+	$(BUILD)/bench_core
+
 $(BUILD)/test_api: tests/test_api.c $(SRCS) src/core.h include/msi2500.h | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -O1 -g $(SAN) -Iinclude $(USB_CFLAGS) -o $@ tests/test_api.c $(SRCS) $(LDLIBS)
 
@@ -144,4 +150,4 @@ $(BUILD)/soapy/libmsi2500Support.so: soapy/SoapyMSi2500.cpp $(SRCS) include/msi2
 	$(CXX) $(CXXSTD) -O2 -std=c++11 -fPIC -shared -Iinclude $(SOAPY_CFLAGS) soapy/SoapyMSi2500.cpp \
 	  $(BUILD)/soapy/core.o $(BUILD)/soapy/msi2500.o $(SOAPY_LIBS) $(LDLIBS) -o $@
 
-.PHONY: all test hwtest install uninstall dist clean soapy
+.PHONY: bench all test hwtest install uninstall dist clean soapy
