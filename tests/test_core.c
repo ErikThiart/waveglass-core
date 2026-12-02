@@ -367,6 +367,52 @@ static void test_spurs(void)
     CHECK(msi_core_reference_spurs(96e6, 1e6, fr, f, 8) == 1 && fabs(f[0] - 4 * fr) < 1e-6, "ppm-shifted spur");
 }
 
+/* power of the DFT bin at normalised frequency f (cycles/sample) */
+static double tone_power(const int16_t *v, size_t n, double f)
+{
+    double re = 0, im = 0;
+    for (size_t k = 0; k < n; k++) {
+        double c = cos(2 * M_PI * f * k), s = sin(2 * M_PI * f * k);
+        re += v[2*k] * c + v[2*k+1] * s;
+        im += v[2*k+1] * c - v[2*k] * s;
+    }
+    return re * re + im * im;
+}
+
+static void test_iq_correction(void)
+{
+    enum { N = 65536 };
+    static int16_t v[2 * N];
+    const double gain_err = 1.06, phase_err = 4.0 * M_PI / 180, f = 0.0731;
+    unsigned seed = 1;
+    for (size_t k = 0; k < N; k++) {
+        double i = 4000 * cos(2 * M_PI * f * k), q = 4000 * sin(2 * M_PI * f * k);
+        for (int r = 0; r < 2; r++) {   /* add white noise so the band is not a single tone */
+            seed = seed * 1103515245u + 12345u; double nz = ((seed >> 8) & 0xffff) / 65536.0 - 0.5;
+            if (r == 0) i += 3000 * nz; else q += 3000 * nz;
+        }
+        double qi = gain_err * (q * cos(phase_err) + i * sin(phase_err));
+        v[2*k] = (int16_t)lrint(i + 300);           /* DC offset */
+        v[2*k+1] = (int16_t)lrint(qi - 200);
+    }
+    double before = 10 * log10(tone_power(v, N, f) / tone_power(v, N, -f));
+    msi_iq_sums_t sums = {0};
+    msi_iq_corr_t c = {0};
+    msi_core_iq_accumulate(&sums, v, N);
+    msi_core_iq_update(&c, &sums, 0.8f);
+    CHECK(c.valid, "IQ estimate valid");
+    CHECK(fabs(c.mi - 300) < 30 && fabs(c.mq + 200) < 30, "DC estimate %.0f %.0f", c.mi, c.mq);
+    msi_core_iq_apply(&c, v, N);
+    double after = 10 * log10(tone_power(v, N, f) / tone_power(v, N, -f));
+    CHECK(before < 32, "uncorrected image rejection %.1f dB", before);
+    CHECK(after > 55, "corrected image rejection %.1f dB (was %.1f)", after, before);
+    msi_iq_sums_t none = {0};
+    msi_iq_corr_t c2 = {0};
+    msi_core_iq_update(&c2, &none, 0.8f);
+    CHECK(!c2.valid, "no data: no estimate");
+    msi_core_iq_apply(&c2, v, N);                   /* invalid estimate is a no-op */
+}
+
 static void test_agc(void)
 {
     CHECK(msi_core_agc_step(60, -20, -1, -30) == 54, "clipping drops 6 dB");
@@ -391,6 +437,7 @@ static void test_agc(void)
 int main(void)
 {
     test_agc();
+    test_iq_correction();
     test_spurs();
     test_formats();
     test_adc();

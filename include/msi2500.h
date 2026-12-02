@@ -199,6 +199,15 @@ MSI_API int          msi_get_agc(msi_dev *dev);
 /** Average and peak input level of the last measurement window, in dBFS. */
 MSI_API void         msi_get_level(msi_dev *dev, float *rms_dbfs, float *peak_dbfs);
 
+/**
+ * DC and IQ-imbalance correction (off by default). Removes the receiver's DC
+ * offset and the mirror images that unequal I and Q paths leave on the other
+ * side of the centre frequency. The correction is learned continuously from
+ * the signal itself and converges within about a second of starting.
+ */
+MSI_API int          msi_set_iq_correction(msi_dev *dev, int enabled);
+MSI_API int          msi_get_iq_correction(msi_dev *dev);
+
 MSI_API int          msi_set_transfer(msi_dev *dev, msi_xfer_t mode);
 
 /**

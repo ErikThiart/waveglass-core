@@ -105,6 +105,9 @@ struct msi_dev {
     uint64_t                 lvl_window_start;
     _Atomic float            lvl_rms_db, lvl_peak_db;
     atomic_int               agc_on;
+    atomic_int               iqc_on;
+    msi_iq_sums_t            iqc_sums;     /* USB thread only */
+    msi_iq_corr_t            iqc;
     double                   agc_target;
     int                      iso_packets, num_xfers;
     int                      rt_policy;
@@ -233,6 +236,12 @@ static int apply_tuner(msi_dev *d)
     TRY(wreg(d, 0x08, reg8));
     TRY(tuner_write(d, 0x00000e));
     TRY(tuner_write(d, t.reg3));
+    {   /* research hook: MSI_IF_MODE=0..3 overrides reg0[13:12] (3 = zero IF) */
+        const char *e = getenv("MSI_IF_MODE");
+        if (e) t.reg0 = (t.reg0 & ~(3u << 12)) | ((uint32_t)(atoi(e) & 3) << 12);
+        const char *b = getenv("MSI_IF_BW");
+        if (b) t.reg0 = (t.reg0 & ~(7u << 14)) | ((uint32_t)(atoi(b) & 7) << 14);
+    }
     TRY(tuner_write(d, t.reg0));
     TRY(tuner_write(d, t.reg5));
     TRY(tuner_write(d, t.reg2));
@@ -298,6 +307,15 @@ static void deliver(msi_dev *d, const uint8_t *buf, size_t len)
     d->st_resyncs = d->seq.resyncs;
     d->st_stale = d->seq.stale_dropped;
     d->st_startup = d->seq.startup_dropped;
+
+    if (n && atomic_load(&d->iqc_on)) {
+        msi_core_iq_accumulate(&d->iqc_sums, d->out, n);   /* learn from raw samples */
+        if (d->iqc_sums.n >= 262144) {
+            msi_core_iq_update(&d->iqc, &d->iqc_sums, 0.8f);
+            memset(&d->iqc_sums, 0, sizeof d->iqc_sums);
+        }
+        msi_core_iq_apply(&d->iqc, d->out, n);
+    }
 
     if (n) {
         /* level metering for msi_get_level() and automatic gain */
@@ -460,6 +478,7 @@ static void reset_stream_state(msi_dev *d)
 {
     d->carry_len = 0;
     memset(&d->seq, 0, sizeof d->seq);
+    memset(&d->iqc_sums, 0, sizeof d->iqc_sums);   /* the learned correction itself carries over */
     atomic_store(&d->got_data, 0);
     atomic_store(&d->last_data_ms, now_ms());
 }
@@ -849,6 +868,15 @@ int msi_set_agc(msi_dev *d, int enabled, double target)
 }
 
 int msi_get_agc(msi_dev *d) { return d ? atomic_load(&d->agc_on) : 0; }
+
+int msi_set_iq_correction(msi_dev *d, int enabled)
+{
+    if (!d) return MSI_ERR_ARG;
+    atomic_store(&d->iqc_on, enabled ? 1 : 0);
+    return MSI_OK;
+}
+
+int msi_get_iq_correction(msi_dev *d) { return d ? atomic_load(&d->iqc_on) : 0; }
 
 void msi_get_level(msi_dev *d, float *rms, float *peak)
 {

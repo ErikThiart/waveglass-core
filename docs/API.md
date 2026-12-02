@@ -90,6 +90,14 @@ While streaming, the library measures the level at the ADC every 250 ms, with th
 
 The 8 dB dead band stops it chasing normal changes in programme level. Targets from −60 to −6 dBFS are accepted. On the unit tested it settles in about 1.5 s from full gain and about 3 s from zero gain. `msi_set_gain()` and `msi_set_gain_reduction()` switch it off. `msi_get_level()` works whether or not AGC is on, so an application can draw its own input meter.
 
+## DC and mirror-image correction
+
+```c
+msi_set_iq_correction(dev, 1);
+```
+
+The receiver's I and Q paths are not perfectly matched, so every strong signal leaves a weak mirror on the opposite side of the centre (about 42 dB down on the unit tested), plus a DC spike in the middle. With correction on, the library learns the DC offset and the gain and phase mismatch from the signal itself, and removes them from every sample before your callback sees it. It converges in well under a second and keeps tracking. Measured improvement: mirrors about 14 dB lower, DC about 30 dB lower. It costs four multiply-adds per sample on the USB thread.
+
 ## Calibration
 
 The 24 MHz crystal sets both tuning and sample rate, so one ppm figure corrects both. To measure it, record an FM stereo station and let `msi_fm` time the 19 kHz pilot, which every transmitter locks exactly:
@@ -139,7 +147,7 @@ The boards tested leak harmonics of their own 24 MHz reference into the antenna 
 | `MSI_DEBUG=1` | Log events, restarts and USB errors to stderr. `2` also logs sample-counter gaps. |
 | `MSI_RT=0` | Do not request real-time scheduling for the USB thread. |
 | `MSI_ISO_PACKETS`, `MSI_NUM_XFERS` | Isochronous queue geometry (default 16 × 128, about 256 ms). |
-| `MSI_REG8`, `MSI_ALT`, `MSI_EXTRA_REGS` | Research hooks for protocol work. Not for production use. |
+| `MSI_REG8`, `MSI_ALT`, `MSI_EXTRA_REGS`, `MSI_IF_MODE`, `MSI_IF_BW` | Research hooks for protocol work (`MSI_IF_MODE` sets the tuner IF mode bits, see the research log of 2026-12-02). Not for production use. |
 
 ## Platform notes
 

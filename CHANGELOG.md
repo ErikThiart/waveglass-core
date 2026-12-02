@@ -6,6 +6,9 @@ This project uses [semantic versioning](https://semver.org). The public API is t
 
 ### Added
 - Automatic gain: `msi_set_agc`, `msi_get_agc`. The library measures the ADC level every 250 ms (DC offset removed) and steers the total gain to a target average without clipping.
+- DC and IQ-imbalance correction: `msi_set_iq_correction`. Learned blindly from the signal; mirror images measured 14 dB lower on hardware, DC offset about 30 dB lower.
+- `msi_rx -I` (IQ correction) and `-A` (automatic gain).
+- Research hooks `MSI_IF_MODE` and `MSI_IF_BW`. Low-IF modes were tested and do not help on this hardware (research log 2026-12-02).
 - `msi_get_level` reports the average and peak input level in dBFS, with or without AGC.
 
 ## 0.9.0 (2026-12-01)

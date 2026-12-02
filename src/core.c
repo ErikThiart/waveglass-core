@@ -247,6 +247,51 @@ int msi_core_agc_step(int gain, float rms, float peak, float target)
     return g;
 }
 
+void msi_core_iq_accumulate(msi_iq_sums_t *s, const int16_t *v, size_t n)
+{
+    double si = 0, sq = 0, sii = 0, sqq = 0, siq = 0;
+    for (size_t k = 0; k < n; k++) {
+        double i = v[2 * k], q = v[2 * k + 1];
+        si += i; sq += q; sii += i * i; sqq += q * q; siq += i * q;
+    }
+    s->n += (double)n; s->si += si; s->sq += sq; s->sii += sii; s->sqq += sqq; s->siq += siq;
+}
+
+void msi_core_iq_update(msi_iq_corr_t *c, const msi_iq_sums_t *s, float smoothing)
+{
+    if (s->n < 1000) return;
+    double mi = s->si / s->n, mq = s->sq / s->n;
+    double cii = s->sii / s->n - mi * mi, cqq = s->sqq / s->n - mq * mq, ciq = s->siq / s->n - mi * mq;
+    if (cii < 1.0 || cqq < 1.0) return;                  /* no signal to measure */
+    double b = -ciq / cii;
+    double resid = cqq - ciq * ciq / cii;
+    if (resid <= 0) return;
+    double a = sqrt(cii / resid);
+    if (a < 0.5 || a > 2.0 || fabs(b) > 0.5) return;      /* implausible: leave the estimate alone */
+    float w = c->valid ? smoothing : 0.0f;
+    c->mi = w * c->mi + (1 - w) * (float)mi;
+    c->mq = w * c->mq + (1 - w) * (float)mq;
+    c->a  = w * c->a  + (1 - w) * (float)a;
+    c->b  = w * c->b  + (1 - w) * (float)b;
+    c->valid = 1;
+}
+
+static inline int16_t clamp16(float x)
+{
+    return x > 32767.0f ? 32767 : x < -32767.0f ? -32767 : (int16_t)lrintf(x);
+}
+
+void msi_core_iq_apply(const msi_iq_corr_t *c, int16_t *v, size_t n)
+{
+    if (!c->valid) return;
+    const float mi = c->mi, mq = c->mq, a = c->a, b = c->b;
+    for (size_t k = 0; k < n; k++) {
+        float i = v[2 * k] - mi, q = v[2 * k + 1] - mq;
+        v[2 * k]     = clamp16(i);
+        v[2 * k + 1] = clamp16(a * (q + b * i));
+    }
+}
+
 /* ------------------------------------------------------------------------- */
 /* Sample unpacking                                                           */
 

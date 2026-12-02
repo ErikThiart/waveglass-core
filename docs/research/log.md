@@ -264,3 +264,34 @@ The crystal is **+1.35 ppm** with a repeatability of about ±0.3 ppm over 20 s. 
 - Settled gains from above and below differ by up to 6 dB. That is the dead band doing its job, not an error.
 - From gain 0, the first few steps see no change in average level, because the ADC floor dominates until the tuner gain passes about 30 dB. The proportional raise gets through that stretch in about a second.
 - Even on a band with nothing transmitting, AGC finds a gain of 81–87 dB. The level there is the tuner's own noise, so it sets itself to "maximum useful sensitivity", which is the behaviour a beginner wants.
+
+## 2026-12-02: low-IF tuner mode, and a mirror-image finding
+
+**1. Low-IF.** The MSi001 selects its IF in tuner register 0 bits [13:12]: 3 = zero IF (what the driver uses), 2 = 450 kHz, 1 = 1.62 MHz, 0 = 2.048 MHz. A research hook (`MSI_IF_MODE=0..3`) overrides the bits. We captured 94.5 MHz at 6 MS/s, gain 50, for 1 s in each mode (`msi_rx` then `msi_psd`):
+
+| IF mode | 96 MHz reference spur | its mirror at 93 MHz | Floor | DC offset (I / Q, full scale) |
+|---|---|---|---|---|
+| zero IF | +1500 kHz, −25.9 dBFS | −57.5 dBFS | −83.9 | −0.003 / −0.003 |
+| 450 kHz | +1500 kHz, −26.1 | −56.3 | −83.9 | +0.005 / −0.012 |
+| 1.62 MHz | +1500 kHz, −30.5 | −58.3 | −84.1 | +0.020 / −0.038 |
+| 2.048 MHz | +1500 kHz, −39.5 | −58.2 | −84.4 | +0.015 / −0.055 |
+
+- No signal moved. With the tuner in a low-IF mode, every line stays where zero-IF puts it, so the MSi2500 is not mixing the IF down. The low-IF modes only tilt the IF filter: the upper part of the band is cut by up to 15 dB at 2.048 MHz.
+- The DC offset grows tenfold to twentyfold in the low-IF modes, which is the opposite of the point of using them.
+- *Conclusion:* on this board, low-IF needs ADC-side configuration we have not found (the MSi2500 would have to sample a real IF), so it is not usable from the tuner alone. Offset tuning, which the app already does, keeps the DC spike away from the listened signal. Not pursued further. The hook stays for anyone who wants to repeat this.
+
+**2. Mirror images (IQ imbalance).** In every mode, the 96 MHz reference line has a mirror at exactly the opposite offset (93 MHz) 31.6 dB down. The receiver's I and Q paths are not perfectly matched in gain and phase, so any strong signal leaves a ghost on the other side of the centre. At about 31 dB of image rejection, a strong FM station can produce a ghost that a scanner would log as a real signal. *Next:* blind IQ imbalance correction (estimate gain and phase error from the signal statistics and remove them). That would give a large, measurable improvement for the paper.
+
+**3. Blind IQ correction, implemented** (`msi_set_iq_correction`, `msi_core_iq_*`). The driver gathers I/Q means, powers and cross-correlation over windows of 262,144 samples. It turns them into a DC offset plus a Q-against-I orthogonalisation, smooths the estimate (weight 0.8 on the old value) and applies it to every sample before delivery. The unit test feeds a tone in noise with a 6 % gain error, a 4° phase error and DC; rejection rises from under 32 dB to over 55 dB.
+
+On hardware (6 MS/s, gain 50, 2 s captures), we measured the 96 MHz reference line against its mirror at 2 × LO − 96 MHz:
+
+| LO | Offset of line | Rejection raw | Rejection corrected |
+|---|---|---|---|
+| 94.9 MHz | +1.1 MHz | 41.6 dB | 55.1 dB |
+| 95.3 MHz | +0.7 MHz | 41.7 dB | 55.6 dB |
+| 94.5 MHz | +1.5 MHz | 32.8 dB | 35.9 dB |
+
+- About 14 dB better where the measurement is clean.
+- The 94.5 MHz case is unclear. The "mirror" bin at 93.0 MHz drifts between runs (−57.5 to −60.5 dBFS raw), so a weak real signal there likely masks the image. It may also be frequency-dependent imbalance near the filter edge, which a single-tap correction cannot remove. *Next:* repeat with a signal generator, or at an LO where 2 × LO − 96 MHz is empty.
+- DC offset falls from about 0.008 of full scale to 0.0002 (about 30 dB).

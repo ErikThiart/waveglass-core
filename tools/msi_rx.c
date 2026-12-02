@@ -60,6 +60,8 @@ static void usage(const char *p)
         "  -n <count>   complex samples to capture (default 2*rate)\n"
         "  -o <file>    output file, '-' for stdout, omit to just measure\n"
         "  -p <ppm>     crystal correction in ppm (default 0)\n"
+        "  -I           DC and IQ-imbalance correction\n"
+        "  -A           automatic gain (-g sets the starting gain)\n"
         "  -B           use bulk transfers instead of isochronous (experimental)\n"
         "  -d <index>   device index (default 0)\n"
         "  -P <path>    open the device at this USB path (see -l)\n"
@@ -70,11 +72,11 @@ static void usage(const char *p)
 int main(int argc, char **argv)
 {
     double freq = 100e6, rate = 2.048e6, bw = 0, count = -1, ppm = 0;
-    int gain = 50, bits = 0, bulk = 0, idx = 0;
+    int gain = 50, bits = 0, bulk = 0, idx = 0, iqc = 0, agc = 0;
     const char *outpath = NULL, *path = NULL;
     int opt;
 
-    while ((opt = getopt(argc, argv, "f:s:g:w:F:n:o:Bd:P:p:lVh")) != -1) {
+    while ((opt = getopt(argc, argv, "f:s:g:w:F:n:o:Bd:P:p:IAlVh")) != -1) {
         switch (opt) {
         case 'f': freq  = atof(optarg); break;
         case 's': rate  = atof(optarg); break;
@@ -84,6 +86,8 @@ int main(int argc, char **argv)
         case 'n': count = atof(optarg); break;
         case 'o': outpath = optarg; break;
         case 'B': bulk = 1; break;
+        case 'I': iqc = 1; break;
+        case 'A': agc = 1; break;
         case 'd': idx = atoi(optarg); break;
         case 'P': path = optarg; break;
         case 'p': ppm = atof(optarg); break;
@@ -122,6 +126,8 @@ int main(int argc, char **argv)
         (r = msi_set_bandwidth(dev, (uint32_t)bw)) ||
         (r = msi_set_gain(dev, gain)) ||
         (r = msi_set_ppm(dev, ppm)) ||
+        (r = msi_set_iq_correction(dev, iqc)) ||
+        (agc && (r = msi_set_agc(dev, 1, -30))) ||
         (r = msi_set_transfer(dev, bulk ? MSI_XFER_BULK : MSI_XFER_ISOC))) {
         fprintf(stderr, "configure: %s\n", msi_strerror(r));
         msi_close(dev);

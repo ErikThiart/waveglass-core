@@ -85,6 +85,32 @@ int msi_core_reference_spurs(double center, double rate, double fref, double *ou
  */
 int msi_core_agc_step(int gain, float rms_dbfs, float peak_dbfs, float target_dbfs);
 
+/* ---- IQ correction ------------------------------------------------------ */
+/*
+ * Blind DC and IQ-imbalance correction. The receiver's I and Q paths differ
+ * slightly in gain and phase, which leaves a mirror image of every signal
+ * about 31 dB down on the other side of the centre (research log
+ * 2026-12-02). Over a wide band the true signal is statistically circular:
+ * I and Q have equal power and no correlation. So the error is measured from
+ * second-order statistics and removed by orthogonalising Q against I:
+ *   i' = i - mi
+ *   q' = a * ((q - mq) + b * (i - mi)),  b = -Ciq/Cii,  a = sqrt(Cii / (Cqq - Ciq^2/Cii))
+ */
+typedef struct {
+    float mi, mq;      /* DC offset */
+    float a, b;        /* Q scale and I-to-Q leakage */
+    int   valid;
+} msi_iq_corr_t;
+
+typedef struct {
+    double n, si, sq, sii, sqq, siq;   /* raw sums over a window of complex samples */
+} msi_iq_sums_t;
+
+void msi_core_iq_accumulate(msi_iq_sums_t *s, const int16_t *iq, size_t n);
+/* Fold one window into the running estimate (smoothing 0..1: weight of the old estimate). */
+void msi_core_iq_update(msi_iq_corr_t *c, const msi_iq_sums_t *s, float smoothing);
+void msi_core_iq_apply(const msi_iq_corr_t *c, int16_t *iq, size_t n);
+
 /* ---- stream -------------------------------------------------------------- */
 /*
  * Blocks that must arrive back to back before samples are delivered. The

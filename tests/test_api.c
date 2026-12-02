@@ -48,6 +48,7 @@ int main(void)
     CHECK(msi_get_reference_spurs(NULL, NULL, 0) == MSI_ERR_ARG, "NULL get_reference_spurs");
     CHECK(msi_set_agc(NULL, 1, -30) == MSI_ERR_ARG && msi_get_agc(NULL) == 0, "NULL agc");
     msi_get_level(NULL, NULL, NULL);
+    CHECK(msi_set_iq_correction(NULL, 1) == MSI_ERR_ARG && msi_get_iq_correction(NULL) == 0, "NULL iq correction");
     msi_get_stats(NULL, &st);
     msi_set_event_callback(NULL, NULL, NULL);
     msi_close(NULL);
