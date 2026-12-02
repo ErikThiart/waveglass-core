@@ -1,6 +1,6 @@
 # Changelog
 
-This project uses [semantic versioning](https://semver.org). The public API is the contents of `include/msi2500.h`.
+This project uses [semantic versioning](https://semver.org). The public API is the contents of `include/msi2500.h` and `include/msi2500_dsp.h`.
 
 ## Unreleased
 
@@ -12,6 +12,15 @@ This project uses [semantic versioning](https://semver.org). The public API is t
 - `msi_rx` defaults to 2.4 MS/s (2.048 MS/s carries that tone pair at −49 dBFS).
 
 ### Added
+- Signal-processing library, `include/msi2500_dsp.h` (guide: `docs/DSP.md`), built into libmsi2500:
+  - `msid_spectrum`: smoothed or averaged power spectrum, DC removal, and an envelope-variation measure for telling modulations apart;
+  - `msid_demod`: channel tuning, filtering and demodulation to 48 kHz audio for WFM, NFM, AM, USB and LSB, with squelch, channel power and the FM multiplex;
+  - `msid_detect`: signal detection with a local noise floor, clutter guard, −10 dB extent, sub-bin centre and channel SNR;
+  - `msid_rds`: RDS station name, radio text, PI and programme type;
+  - `msid_modes_*`: Mode S / ADS-B reply finder with CRC and single-bit repair.
+
+  Accelerate is used on Apple platforms and NEON on ARM. Tested in `tests/test_dsp.c`, and `make bench` reports throughput. Linking on macOS now needs `-framework Accelerate`.
+- NEON paths for the IQ statistics and correction (4× and 2.3× faster on Apple Silicon).
 - `msi_frequency_supported`.
 - Automatic gain: `msi_set_agc`, `msi_get_agc`. The library measures the ADC level every 250 ms (DC offset removed) and steers the total gain to a target average without clipping.
 - DC and IQ-imbalance correction: `msi_set_iq_correction`. Learned blindly from the signal; mirror images measured 14 dB lower on hardware, DC offset about 30 dB lower.

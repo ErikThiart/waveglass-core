@@ -8,5 +8,5 @@ Description: Userspace driver for Mirics MSi2500/MSi001 USB SDR receivers
 Version: @VERSION@
 Requires.private: libusb-1.0
 Libs: -L${libdir} -lmsi2500
-Libs.private: -lpthread -lm
+Libs.private: -lpthread -lm@EXTRA_LIBS@
 Cflags: -I${includedir}

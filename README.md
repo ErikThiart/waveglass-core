@@ -16,6 +16,7 @@ An independent userspace driver for USB software-defined radio receivers built o
 - Several receivers at once, addressed by USB port path
 - Stall watchdog with automatic restart, unplug detection, and USB reset recovery
 - Thread-safe API, shared and static libraries, pkg-config, and universal macOS binaries
+- Signal processing for applications (`msi2500_dsp.h`): spectrum, demodulators for wide FM, narrow FM, AM, USB and LSB with squelch, signal detection, RDS, and Mode S / ADS-B. Uses Accelerate on Apple and NEON on ARM; wide FM at 12 MS/s takes about 4% of one core
 
 ## Build
 
@@ -28,7 +29,7 @@ make hwtest       # hardware integration tests (receiver attached)
 sudo make install # headers, libraries, pkg-config file and tools under /usr/local
 ```
 
-The full API guide is in [`docs/API.md`](docs/API.md).
+The full API guide is in [`docs/API.md`](docs/API.md), and the signal-processing guide is in [`docs/DSP.md`](docs/DSP.md).
 
 Swift apps can depend on the repository directly with Swift Package Manager (product `MSI2500`, which needs libusb from Homebrew).
 

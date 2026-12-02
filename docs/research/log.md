@@ -429,3 +429,41 @@ SoapySDR 0.9.0 from Homebrew on the iMac, module built with the new `make soapy`
 - FM voice moves the centroid around. Short hops measure it with roughly 80–100 Hz spread, and averaging over a call reduces that.
 
 **Next.** Validate against known stations, for example a marine coast station versus vessel traffic on the same channel, once the antenna is outdoors.
+
+## 2026-12-02 (night): moving the signal processing into the driver
+
+**Question.** Wavedesk carried its own Swift signal chain (demodulators, spectrum, scanner detection, RDS, Mode S). Can all of it live in the driver library as portable C, so every program built on the driver gets it, with no loss in quality and no extra CPU?
+
+**Design.** `include/msi2500_dsp.h`, prefix `msid_`, built into libmsi2500. It covers the spectrum, the demodulator (WFM, NFM, AM, USB, LSB, squelch, the MPX tap), detection, RDS and Mode S. Samples are interleaved float at ±1.0 full scale (CF32), the convention SoapySDR applications already use. Accelerate does the FFT, FIR decimation (`vDSP_desamp`) and magnitudes on Apple; elsewhere there is a radix-2 FFT and a NEON or four-accumulator dot product. Each object keeps its own state and scratch buffers, so streaming in blocks of any size gives the same output as one block.
+
+**Equivalence with the Swift chain.** Three 10 s FM captures (104.6 MHz centre, 2.4 MS/s, station at +300 kHz) went through both chains, comparing the 48 kHz audio sample by sample:
+
+| Capture | Correlation | Relative error | RDS (both chains) |
+|---|---|---|---|
+| `fm1049` | 1.000000 | 7.4 × 10⁻⁷ | 1 group, 37 block errors |
+| `fm2` | 1.000000 | 7.5 × 10⁻⁷ | 26 groups, 195 errors, PI A4A9 |
+| `moved` | 1.000000 | 1.5 × 10⁻⁷ | 112 groups, 8 errors, PS "HEART FM" |
+
+The differences are float rounding. RDS decoding matches group for group. The ADS-B tests (12 checks: published messages, and 40 synthetic replies in noise) pass through the C finder.
+
+**Changes to detection.** Two weaknesses of the old scanner logic turned up while writing the unit tests, and the C version fixes them:
+
+1. *A wide signal lifts its own floor estimate.* A 100-bin signal fills most of a 128-bin floor sub-band, so the 30th percentile there lands on the signal. The signal then sits only 8–10 dB above "its floor" and breaks into two runs. That gave two detections with overlapping extents. The scanner later snapped both to one channel, which hid the problem. Now overlapping extents are merged, keeping the stronger.
+2. *The peak was taken from the run, not the extent.* When the run ended early (as in 1), the reported peak was 46 bins off the true maximum and 1.8 dB low. Now, if the −10 dB extent contains a higher bin, the peak moves there and the extent is measured again.
+
+Narrow signals, which are most of what the scanner finds, are unaffected.
+
+**Cost.** Measured with `make bench` (one core, real time): WFM 1.1% at 2.4 MS/s and 4.1% at 12 MS/s, NFM 3.6% at 12 MS/s, and AM or SSB 2.3% at 7.2 MS/s. Per call: a 4096-point spectrum frame takes 20 µs, and detection over 16384 bins takes 0.56 ms. RDS mixing now uses an exact 80-entry table, because 57 kHz repeats every 80 samples at 240 kHz.
+
+**Tests.** `tests/test_dsp.c`, 76 checks under AddressSanitizer and UBSan, covering:
+- tone recovery in every mode, at 2.4 and 12 MS/s;
+- squelch;
+- chunking invariance;
+- spectrum calibration (a full-scale tone reads 0.00 dB);
+- DC removal (more than 40 dB);
+- envelope variation (FM below 0.12, AM above 0.4);
+- detection on a tilted synthetic spectrum, with centres to 0.2 bin;
+- Mode S CRC, repair and rejection;
+- an RDS round trip: 0A groups built, modulated as differential biphase BPSK on 57 kHz, and decoded back to PI 1234, PS "TEST FM" and PTY 9.
+
+**Conclusion.** The driver now does the heavy lifting. Wavedesk keeps only the parts that belong to the app: the band plan, mode classification, history and the user interface. The same processing is available to any C, C++ or Swift program, and through them to the SoapySDR world.

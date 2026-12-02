@@ -31,11 +31,13 @@ LIBCFLAGS  = $(ALL_CFLAGS) -fPIC -fvisibility=hidden
 LDLIBS    += $(USB_LIBS) -lpthread -lm
 
 BUILD := build
-SRCS  := src/msi2500.c src/core.c
+DSP_LIBS := -lm $(if $(filter Darwin,$(OS)),-framework Accelerate)
+SRCS  := src/msi2500.c src/core.c src/dsp.c
 OBJS  := $(SRCS:src/%.c=$(BUILD)/%.o)
 STATIC := $(BUILD)/libmsi2500.a
 
 ifeq ($(OS),Darwin)
+  LDLIBS      += -framework Accelerate
   SHARED      := $(BUILD)/libmsi2500.$(MAJOR).dylib
   SHARED_LINK := $(BUILD)/libmsi2500.dylib
   SHARED_FLAGS = -dynamiclib -install_name @rpath/libmsi2500.$(MAJOR).dylib \
@@ -54,7 +56,7 @@ all: $(STATIC) $(SHARED) $(TOOLS) $(BUILD)/libmsi2500.pc
 $(BUILD):
 	mkdir -p $(BUILD)
 
-$(BUILD)/%.o: src/%.c include/msi2500.h src/core.h | $(BUILD)
+$(BUILD)/%.o: src/%.c include/msi2500.h include/msi2500_dsp.h src/core.h | $(BUILD)
 	$(CC) $(LIBCFLAGS) -c -o $@ $<
 
 $(STATIC): $(OBJS)
@@ -76,7 +78,7 @@ $(BUILD)/msi_psd $(BUILD)/msi_fm $(BUILD)/msi_glitch: $(BUILD)/%: tools/%.c | $(
 
 $(BUILD)/libmsi2500.pc: libmsi2500.pc.in include/msi2500.h | $(BUILD)
 	sed -e 's|@PREFIX@|$(PREFIX)|' -e 's|@LIBDIR@|$(LIBDIR)|' -e 's|@INCDIR@|$(INCDIR)|' \
-	    -e 's|@VERSION@|$(VERSION)|' $< > $@
+	    -e 's|@VERSION@|$(VERSION)|' -e 's|@EXTRA_LIBS@|$(if $(filter Darwin,$(OS)), -framework Accelerate)|' $< > $@
 
 # ---- tests ----------------------------------------------------------------
 
@@ -88,8 +90,9 @@ $(BUILD)/test_core: tests/test_core.c src/core.c src/core.h include/msi2500.h | 
 $(BUILD)/bench_core: tests/bench_core.c src/core.c src/core.h include/msi2500.h | $(BUILD)
 	$(CC) -std=c11 -O2 $(ARCHFLAGS) -Iinclude -o $@ tests/bench_core.c src/core.c -lm
 
-bench: $(BUILD)/bench_core
+bench: $(BUILD)/bench_core $(BUILD)/bench_dsp
 	$(BUILD)/bench_core
+	$(BUILD)/bench_dsp
 
 $(BUILD)/test_api: tests/test_api.c $(SRCS) src/core.h include/msi2500.h | $(BUILD)
 	$(CC) -std=c11 -Wall -Wextra -O1 -g $(SAN) -Iinclude $(USB_CFLAGS) -o $@ tests/test_api.c $(SRCS) $(LDLIBS)
@@ -97,9 +100,21 @@ $(BUILD)/test_api: tests/test_api.c $(SRCS) src/core.h include/msi2500.h | $(BUI
 $(BUILD)/test_hw: tests/test_hw.c $(STATIC)
 	$(CC) $(ALL_CFLAGS) -Wno-conversion $(LDFLAGS) -o $@ $< $(STATIC) $(LDLIBS)
 
-test: $(BUILD)/test_core $(BUILD)/test_api
+$(BUILD)/test_dsp: tests/test_dsp.c src/dsp.c include/msi2500_dsp.h include/msi2500.h | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Wpedantic -O1 -g $(SAN) -Iinclude -o $@ tests/test_dsp.c src/dsp.c $(DSP_LIBS)
+
+# the portable path (what Linux and Windows run), tested on macOS too
+$(BUILD)/test_dsp_portable: tests/test_dsp.c src/dsp.c include/msi2500_dsp.h include/msi2500.h | $(BUILD)
+	$(CC) -std=c11 -Wall -Wextra -Wpedantic -O1 -g $(SAN) -DMSID_NO_ACCELERATE -Iinclude -o $@ tests/test_dsp.c src/dsp.c -lm
+
+$(BUILD)/bench_dsp: tests/bench_dsp.c src/dsp.c include/msi2500_dsp.h | $(BUILD)
+	$(CC) -std=c11 -O2 $(ARCHFLAGS) -Iinclude -o $@ tests/bench_dsp.c src/dsp.c $(DSP_LIBS)
+
+test: $(BUILD)/test_core $(BUILD)/test_api $(BUILD)/test_dsp $(BUILD)/test_dsp_portable
 	$(BUILD)/test_core
 	$(BUILD)/test_api
+	$(BUILD)/test_dsp
+	$(BUILD)/test_dsp_portable
 
 hwtest: $(BUILD)/test_hw
 	$(BUILD)/test_hw
@@ -108,7 +123,7 @@ hwtest: $(BUILD)/test_hw
 
 install: all
 	install -d "$(DESTDIR)$(LIBDIR)/pkgconfig" "$(DESTDIR)$(INCDIR)" "$(DESTDIR)$(BINDIR)"
-	install -m 644 include/msi2500.h "$(DESTDIR)$(INCDIR)/"
+	install -m 644 include/msi2500.h include/msi2500_dsp.h "$(DESTDIR)$(INCDIR)/"
 	install -m 644 $(STATIC) "$(DESTDIR)$(LIBDIR)/"
 	install -m 755 $(SHARED) "$(DESTDIR)$(LIBDIR)/"
 	ln -sf $(notdir $(SHARED)) "$(DESTDIR)$(LIBDIR)/$(notdir $(SHARED_LINK))"
@@ -117,7 +132,7 @@ install: all
 	install -m 755 $(BUILD)/msi_info $(BUILD)/msi_rx $(BUILD)/msi_psd $(BUILD)/msi_fm "$(DESTDIR)$(BINDIR)/"
 
 uninstall:
-	rm -f "$(DESTDIR)$(INCDIR)/msi2500.h" "$(DESTDIR)$(LIBDIR)"/libmsi2500.* \
+	rm -f "$(DESTDIR)$(INCDIR)/msi2500.h" "$(DESTDIR)$(INCDIR)/msi2500_dsp.h" "$(DESTDIR)$(LIBDIR)"/libmsi2500.* \
 	      "$(DESTDIR)$(LIBDIR)/pkgconfig/libmsi2500.pc" \
 	      "$(DESTDIR)$(BINDIR)/msi_info" "$(DESTDIR)$(BINDIR)/msi_rx" "$(DESTDIR)$(BINDIR)/msi_psd" "$(DESTDIR)$(BINDIR)/msi_fm"
 
@@ -147,7 +162,8 @@ $(BUILD)/soapy/libmsi2500Support.so: soapy/SoapyMSi2500.cpp $(SRCS) include/msi2
 	mkdir -p $(BUILD)/soapy
 	$(CC) $(ALL_CFLAGS) -fPIC -Isrc -c src/core.c -o $(BUILD)/soapy/core.o
 	$(CC) $(ALL_CFLAGS) -fPIC -Isrc -c src/msi2500.c -o $(BUILD)/soapy/msi2500.o
+	$(CC) $(ALL_CFLAGS) -fPIC -Isrc -c src/dsp.c -o $(BUILD)/soapy/dsp.o
 	$(CXX) $(CXXSTD) -O2 -std=c++11 -fPIC -shared -Iinclude $(SOAPY_CFLAGS) soapy/SoapyMSi2500.cpp \
-	  $(BUILD)/soapy/core.o $(BUILD)/soapy/msi2500.o $(SOAPY_LIBS) $(LDLIBS) -o $@
+	  $(BUILD)/soapy/core.o $(BUILD)/soapy/msi2500.o $(BUILD)/soapy/dsp.o $(SOAPY_LIBS) $(LDLIBS) -o $@
 
 .PHONY: bench all test hwtest install uninstall dist clean soapy

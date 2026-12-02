@@ -21,9 +21,10 @@ let package = Package(
             path: ".",
             exclude: ["tools", "tests", "docs", "build", "dist", "captures", "swift",
                       "Makefile", "README.md", "CHANGELOG.md", "LICENSE", "libmsi2500.pc.in", ".github"],
-            sources: ["src/msi2500.c", "src/core.c"],
+            sources: ["src/msi2500.c", "src/core.c", "src/dsp.c"],
             publicHeadersPath: "include",
-            cSettings: [.define("_DEFAULT_SOURCE")]
+            cSettings: [.define("_DEFAULT_SOURCE")],
+            linkerSettings: [.linkedFramework("Accelerate", .when(platforms: [.macOS]))]
         ),
     ]
 )

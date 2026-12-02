@@ -1,5 +1,7 @@
 # libmsi2500 API reference
 
+Signal processing (spectrum, demodulators, signal detection, RDS, Mode S) has its own guide: [DSP.md](DSP.md).
+
 This covers version 0.9.0. The header [`include/msi2500.h`](../include/msi2500.h) is the authoritative contract. This page explains how to use it.
 
 ## Concepts
