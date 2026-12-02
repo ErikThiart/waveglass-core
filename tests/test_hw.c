@@ -38,6 +38,13 @@ static void event_cb(msi_dev *d, msi_event_t e, void *ctx)
     }
 }
 
+static _Atomic int arrivals;
+static void plug_cb(int arrived, const msi_device_info_t *info, void *ctx)
+{
+    (void)info; (void)ctx;
+    if (arrived) arrivals++;
+}
+
 static double now_s(void)
 {
     struct timespec t;
@@ -154,33 +161,100 @@ int main(void)
         msi_stop_rx(d);
     }
 
+    printf("[4b] settle hold: 100 retunes within and across bands\n");
+    {
+        CHECK(msi_set_settle_hold(d, 1, 0) == MSI_OK, "hold on");
+        msi_set_bandwidth(d, 0);
+        got = 0;
+        CHECK(msi_start_rx(d, count_cb, NULL) == MSI_OK, "start with hold");
+        usleep(300000);
+        static const uint64_t fs[] = { 95800000, 95900000, 144200000, 432200000, 72200000 };
+        int bad = 0;
+        double t0 = now_s();
+        for (int i = 0; i < 100; i++) {
+            if (msi_set_frequency(d, fs[i % 5]) != MSI_OK) bad++;
+            usleep(10000);
+        }
+        double ms = (now_s() - t0) * 1000 / 100 - 10;
+        uint64_t rt = 0, held = 0, before = got;
+        msi_get_retune_stats(d, &rt, &held);
+        usleep(300000);
+        msi_stats_t st;
+        msi_get_stats(d, &st);
+        printf("    %.2f ms per retune call, %.2f ms held per retune, %llu lost\n", ms,
+               rt ? held / 2048000.0 / rt * 1000 : 0, (unsigned long long)st.samples_lost);
+        CHECK(bad == 0, "retune errors with hold: %d", bad);
+        CHECK(rt == 100, "retunes counted: %llu", (unsigned long long)rt);
+        CHECK(held > 0 && held / 2048000.0 / rt < 0.02, "held per retune under 20 ms");
+        CHECK(got > before, "streaming resumes after the hold");
+        CHECK(st.samples_lost == 0, "nothing lost with the hold");
+        msi_stop_rx(d);
+        CHECK(msi_set_settle_hold(d, 0, 0) == MSI_OK, "hold off");
+        CHECK(msi_set_settle_hold(d, 1, 2000000) == MSI_ERR_ARG, "settle above 1 s rejected");
+    }
+
+    printf("[4c] plug monitor reports the attached receiver\n");
+    {
+        msi_monitor *m = NULL;
+        atomic_store(&arrivals, 0);
+        CHECK(msi_monitor_start(&m, plug_cb, NULL) == MSI_OK, "monitor start");
+        for (int i = 0; i < 100 && atomic_load(&arrivals) < n; i++) usleep(10000);
+        CHECK(atomic_load(&arrivals) == n, "arrivals %d for %d attached", atomic_load(&arrivals), n);
+        msi_monitor_stop(m);
+    }
+
     printf("[5] start/stop cycling x25\n");
     {
         int bad = 0;
+        double first = 0;
         for (int i = 0; i < 25; i++) {
             got = 0;
-            if (msi_start_rx(d, count_cb, NULL) != MSI_OK) { bad++; continue; }
             double t0 = now_s();
-            while (got == 0 && now_s() - t0 < 2) usleep(5000);
+            if (msi_start_rx(d, count_cb, NULL) != MSI_OK) { bad++; continue; }
+            while (got == 0 && now_s() - t0 < 2) usleep(1000);
+            first += now_s() - t0;
             if (got == 0) bad++;
             if (msi_stop_rx(d) != MSI_OK) bad++;
         }
+        printf("    first samples %.0f ms after start (tuner wakes from standby each time)\n", first / 25 * 1000);
         CHECK(bad == 0, "start/stop failures: %d", bad);
         CHECK(msi_stop_rx(d) == MSI_OK, "stop when idle is a no-op");
     }
 
-    printf("[6] watchdog: bulk mode never delivers on this hardware -> stall, restarts, failed\n");
+    printf("[6] bulk mode (never delivers on this hardware): it fails cleanly, or the receiver re-enumerates\n");
     {
         ev_stall = ev_failed = ev_recovered = 0;
         msi_set_transfer(d, MSI_XFER_BULK);
         msi_set_watchdog(d, 300, 2);
-        CHECK(msi_start_rx(d, count_cb, NULL) == MSI_OK, "start bulk");
+        int r = msi_start_rx(d, count_cb, NULL);
         double t0 = now_s();
-        while (msi_get_state(d) != MSI_STATE_FAILED && now_s() - t0 < 10) usleep(20000);
-        printf("    state %d after %.1f s, stalls %d, failed %d\n", msi_get_state(d), now_s() - t0, ev_stall, ev_failed);
-        CHECK(msi_get_state(d) == MSI_STATE_FAILED, "bulk ends FAILED");
-        CHECK(ev_stall == 2 && ev_failed == 1, "events: %d stall/restart, %d failed", ev_stall, ev_failed);
-        CHECK(msi_stop_rx(d) == MSI_OK && msi_get_state(d) == MSI_STATE_IDLE, "stop after failure");
+        while (r == MSI_OK && msi_get_state(d) != MSI_STATE_FAILED && msi_get_state(d) != MSI_STATE_DISCONNECTED &&
+               now_s() - t0 < 10) usleep(20000);
+        msi_state_t st = msi_get_state(d);
+        printf("    start %s, state %d after %.1f s, stalls %d, failed %d\n", msi_strerror(r), st, now_s() - t0, ev_stall, ev_failed);
+        if (r == MSI_ERR_NO_DEVICE || st == MSI_STATE_DISCONNECTED) {
+            /* Since early December 2026 this host re-enumerates the receiver when the
+               bulk alternate setting is selected (research log, "retuning"). The
+               handle must then report the loss, and a fresh open must work. */
+            printf("    the receiver re-enumerated; reopening\n");
+            CHECK(msi_stop_rx(d) == MSI_OK && msi_get_state(d) == MSI_STATE_DISCONNECTED, "handle reports the loss");
+            msi_close(d);
+            d = NULL;
+            for (int i = 0; i < 30 && !d; i++) {
+                usleep(200000);
+                if (msi_open(&d, 0) != MSI_OK) d = NULL;
+            }
+            CHECK(d != NULL, "reopen after re-enumeration");
+            if (!d) return 1;
+            msi_set_event_callback(d, event_cb, NULL);
+            msi_set_frequency(d, 100000000);
+            msi_set_gain(d, 50);
+        } else {
+            CHECK(r == MSI_OK, "start bulk");
+            CHECK(st == MSI_STATE_FAILED, "bulk ends FAILED");
+            CHECK(ev_stall == 2 && ev_failed == 1, "events: %d stall/restart, %d failed", ev_stall, ev_failed);
+            CHECK(msi_stop_rx(d) == MSI_OK && msi_get_state(d) == MSI_STATE_IDLE, "stop after failure");
+        }
         msi_set_transfer(d, MSI_XFER_ISOC);
         msi_set_watchdog(d, 1000, 5);
         got = 0;

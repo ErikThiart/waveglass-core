@@ -66,7 +66,7 @@ Opening checks that the device answers a control request. If the control endpoin
 | `msi_set_format` | `MSI_FMT_AUTO`, `14BIT`, `12BIT`, `10BIT`, `8BIT` | `MSI_ERR_BUSY` |
 | `msi_set_transfer` | `MSI_XFER_ISOC` (default), `MSI_XFER_BULK` (experimental, see below) | `MSI_ERR_BUSY` |
 | `msi_set_frequency` | 100 kHz–2 GHz, except 250–420 MHz (`MSI_ERR_UNSUPPORTED`; check with `msi_frequency_supported`) | live |
-| `msi_set_bandwidth` | 0 (auto) or 200 kHz–8 MHz, rounded up to 200k / 300k / 600k / 1.536M / 5M / 6M / 7M / 8M | live |
+| `msi_set_bandwidth` | 0 (auto) or 200 kHz–8 MHz, rounded up to 200k / 300k / 600k / 1.536M / 5M / 6M / 7M / 8M (`msi_list_bandwidths`) | live |
 | `msi_set_gain` | 0–102 dB total | live |
 | `msi_set_gain_reduction` | LNA on/off (24 dB), mixer on/off (19 dB), baseband 0–59 dB | live |
 | `msi_set_ppm` | ±200 ppm | tuning is live; sample rate applies at the next start |
@@ -74,6 +74,55 @@ Opening checks that the device answers a control request. If the control endpoin
 `AUTO` format picks the deepest format the rate allows: 14-bit up to 6.048 MS/s, 12-bit up to 8.064, 10+2-bit up to 9.216, and 8-bit up to 12.096. Keep `AUTO`. Forcing 8-bit below 9.2 MS/s produced about 30 times more dropped USB transfers on macOS (research log, 2026-12-01 night, item 9).
 
 The `msi_get_actual_*` getters return what the synthesizers really produce. Tuning resolution is below 1 Hz up to 960 MHz and about 4 Hz in L-band. Sample-rate resolution is below 1 Hz.
+
+### IF filters
+
+The tuner has eight analogue filters ahead of the ADC. By default (`msi_set_bandwidth(dev, 0)`) the library uses the widest that fits the sample rate. Measured from the receiver's own noise with `tools/msi_filters.c`, every filter's −3 dB width is within 10% of its rating:
+
+| Filter | −3 dB width measured | Noise at the edge of the capture |
+|---|---|---|
+| 200 kHz | 220 kHz | −43 dB (2.048 MS/s) |
+| 300 kHz | 326 kHz | −44 dB |
+| 600 kHz | 656 kHz | −43 dB |
+| 1.536 MHz | 1.66 MHz | −47 dB (4.096 MS/s) |
+| 5 / 6 / 7 MHz | 4.84 / 5.90 / 6.79 MHz | −32 / −29 / −27 dB (8.064 MS/s) |
+
+A narrow filter is for listening to one channel near a strong transmitter elsewhere in the band. That transmitter then never reaches the ADC, so automatic gain can go higher before anything clips. Put the channel off centre (clear of the DC notch) but inside the filter. On a quiet antenna the benefit is small: on the unit tested, automatic gain went up 2–3 dB on FM broadcast with a 300 kHz filter instead of 1.536 MHz.
+
+### Fast retuning (settle hold)
+
+`msi_set_frequency()` can be called while streaming. On its own, the callback keeps receiving about 1 ms of the old frequency after the call returns (what was already captured), and then a short transient while the synthesizer locks. A scanner used to guess, sleeping and discarding for several milliseconds per hop.
+
+`msi_set_settle_hold(dev, 1, 0)` removes the guessing. From the moment `msi_set_frequency()` is called, the library withholds samples until the tuner has settled. It knows when each block was captured from the device's own sample counter. After the call returns, a scanner can discard what it had buffered and use the next samples at once. Measured with `tools/msi_settle.c` on the 24 MHz reference harmonics:
+
+| Retune | Synthesizer settles in | Held by default |
+|---|---|---|
+| within a band, any distance | 0.1–0.25 ms | 2.5 ms after the call |
+| across bands (LO divider change) | 0.4–0.75 ms | 3 ms after the call |
+
+Across 1,185 test hops with the hold on, no sample of the old frequency or of the transient reached the callback. Including the samples that were in flight, each hop costs about 5 ms of data. `msi_get_retune_stats()` counts retunes and withheld samples. Withheld samples are not counted as lost.
+
+A retune within a band now sends five control transfers instead of nine. The front-end switches, the mode/filter word and the gain are written only when they change, and the call takes 0.73 ms instead of 1.12 ms.
+
+## Power when idle
+
+Whenever a handle is not streaming, the tuner is in standby (synthesizer, LNA and mixers off) and the ADC is asleep. That covers the time after `msi_open()` and after `msi_stop_rx()`, so applications that keep a handle open between uses (SoapySDR programs, for example) no longer keep the tuner running. `msi_start_rx()` programs everything again. It costs nothing measurable: first samples arrive 227 ms after start either way. The current saved was not measured, because that needs a USB power meter.
+
+## Plug and unplug
+
+```c
+static void on_plug(int arrived, const msi_device_info_t *info, void *ctx)
+{
+    printf("%s %s\n", arrived ? "plugged in" : "unplugged", info->path);
+}
+
+msi_monitor *m;
+msi_monitor_start(&m, on_plug, NULL);   /* reports receivers already attached first */
+/* ... */
+msi_monitor_stop(m);
+```
+
+The monitor uses libusb's hotplug events (macOS and Linux) and falls back to comparing the device list twice a second where they are missing (Windows). On the test Mac, the unplug and the plug-in were each reported the moment they happened. The callback runs on the monitor's thread. A receiver that has just arrived can take a moment before `msi_open()` succeeds. `tools/msi_monitor.c` prints events with timestamps.
 
 ## Automatic gain
 
@@ -155,4 +204,4 @@ The boards tested leak harmonics of their own 24 MHz reference into the antenna 
 
 - **macOS.** No driver install is needed. The USB thread asks for the time-constraint (real-time) scheduling class, which kept a 12 MS/s stream intact at a load average of 30–40.
 - **Linux.** The in-tree `msi2500` kernel module is detached automatically. Non-root access needs a udev rule such as `SUBSYSTEM=="usb", ATTRS{idVendor}=="1df7", ATTRS{idProduct}=="2500", MODE="0660", GROUP="plugdev"`. Real-time scheduling needs `CAP_SYS_NICE`; without it the library continues at normal priority.
-- **Bulk mode.** The device advertises a bulk alternate setting (3), but none of the units tested ever sent data on it, so the watchdog reports `FAILED`. Use isochronous transfers.
+- **Bulk mode.** The device advertises a bulk alternate setting (3), but none of the units tested ever sent data on it. The watchdog used to report `FAILED`. Since early December 2026, selecting it on the test Mac makes the receiver drop off the bus and re-enumerate, so the handle reports `DISCONNECTED` and has to be opened again. Use isochronous transfers.

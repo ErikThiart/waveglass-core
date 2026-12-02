@@ -191,6 +191,26 @@ static void test_bandwidth(void)
         CHECK(hz == c[i].want, "bw req %u rate %u -> %u, want %u", c[i].req, c[i].rate, hz, c[i].want);
     }
     CHECK(msi_core_pick_bandwidth(8000001, 0, &code, &hz) == MSI_ERR_ARG, "bw above 8 MHz rejected");
+
+    uint32_t list[8];
+    CHECK(msi_core_list_bandwidths(NULL, 0) == 8, "eight filters");
+    CHECK(msi_core_list_bandwidths(list, 8) == 8 && list[0] == 200000 && list[7] == 8000000, "filter list ends");
+    for (int i = 1; i < 8; i++) CHECK(list[i] > list[i - 1], "filter list ascending at %d", i);
+    for (int i = 0; i < 8; i++) {
+        CHECK(msi_core_pick_bandwidth(list[i], 0, &code, &hz) == MSI_OK && hz == list[i], "filter %u picks itself", list[i]);
+    }
+    uint32_t two[2] = { 0, 0 };
+    CHECK(msi_core_list_bandwidths(two, 1) == 8 && two[0] == 200000 && two[1] == 0, "list respects max");
+}
+
+static void test_settle(void)
+{
+    CHECK(msi_core_settle_us(95800000, 95900000) == MSI_SETTLE_NEAR_US, "small hop");
+    CHECK(msi_core_settle_us(72200000, 95800000) == MSI_SETTLE_FAR_US, "far hop within VHF");
+    CHECK(msi_core_settle_us(95800000, 144200000) == MSI_SETTLE_BAND_US, "VHF to band 3");
+    CHECK(msi_core_settle_us(143800000, 432200000) == MSI_SETTLE_BAND_US, "band 3 to bands 4/5");
+    CHECK(msi_core_settle_us(300000000, 95800000) == MSI_SETTLE_BAND_US, "untunable source: assume the worst");
+    CHECK(MSI_SETTLE_NEAR_US <= MSI_SETTLE_FAR_US && MSI_SETTLE_FAR_US <= MSI_SETTLE_BAND_US, "settle times ordered");
 }
 
 /* ---- gain ------------------------------------------------------------- */
@@ -493,6 +513,7 @@ int main(void)
     test_adc();
     test_tuner();
     test_bandwidth();
+    test_settle();
     test_gain();
     test_unpack_8_12_14();
     test_unpack_10();

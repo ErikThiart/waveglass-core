@@ -2,7 +2,7 @@
 
 An independent userspace driver for USB software-defined radio receivers built on the Mirics **MSi2500** USB bridge and **MSi001** tuner (USB ID `1df7:2500`). That covers the original SDRplay RSP1 and the many "MSI.SDR" clones. It uses libusb, so on macOS it needs no kernel extension.
 
-**Status: 0.9.0, a release candidate for a stable 1.0 API.** It is tested on real hardware with zero sample loss at every rate up to 12 MS/s, automatic recovery from stalls and unplugs, and CI on macOS (Apple Silicon and Intel) and Linux.
+**Status: 0.10.0, a release candidate for a stable 1.0 API.** It is tested on real hardware with zero sample loss at every rate up to 12 MS/s, automatic recovery from stalls and unplugs, and CI on macOS (Apple Silicon and Intel) and Linux.
 
 ## Features
 
@@ -15,6 +15,9 @@ An independent userspace driver for USB software-defined radio receivers built o
 - Crystal (ppm) calibration of tuning and sample rate, measured from any FM stereo station
 - Several receivers at once, addressed by USB port path
 - Stall watchdog with automatic restart, unplug detection, and USB reset recovery
+- Instant plug and unplug notification (`msi_monitor_start`)
+- Fast retuning for scanners: samples are held back until the tuner has settled, measured from the device's sample counter
+- All eight analogue IF filters (200 kHz to 8 MHz), measured, and tuner standby whenever the receiver is not streaming
 - Thread-safe API, shared and static libraries, pkg-config, and universal macOS binaries
 - Signal processing for applications (`msi2500_dsp.h`): spectrum, demodulators for wide FM, narrow FM, AM, USB and LSB with squelch, signal detection, RDS, and Mode S / ADS-B. Uses Accelerate on Apple and NEON on ARM; wide FM at 12 MS/s takes about 4% of one core
 

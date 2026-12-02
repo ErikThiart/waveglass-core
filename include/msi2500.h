@@ -33,9 +33,9 @@ extern "C" {
 #endif
 
 #define MSI2500_VERSION_MAJOR 0
-#define MSI2500_VERSION_MINOR 9
+#define MSI2500_VERSION_MINOR 10
 #define MSI2500_VERSION_PATCH 0
-#define MSI2500_VERSION       "0.9.0"
+#define MSI2500_VERSION       "0.10.0"
 
 #if defined(_WIN32)
 #  define MSI_API __declspec(dllexport)
@@ -141,13 +141,31 @@ MSI_API int msi_device_count(void);
  */
 MSI_API int msi_list_devices(msi_device_info_t *list, int max);
 
+/**
+ * Plug and unplug monitor. cb runs on the monitor's own thread as receivers
+ * arrive (arrived = 1) and leave (arrived = 0); receivers already attached
+ * are reported as arrivals when the monitor starts. Uses the platform's
+ * hotplug events where libusb has them (macOS, Linux) and otherwise compares
+ * the device list twice a second. A receiver that has just arrived may need a
+ * moment before msi_open() succeeds. The callback may call msi_list_devices()
+ * and msi_open(), but not msi_monitor_stop().
+ */
+typedef struct msi_monitor msi_monitor;
+typedef void (*msi_hotplug_cb)(int arrived, const msi_device_info_t *info, void *ctx);
+MSI_API int  msi_monitor_start(msi_monitor **out, msi_hotplug_cb cb, void *ctx);
+MSI_API void msi_monitor_stop(msi_monitor *m);
+
 /* ---- lifetime ----------------------------------------------------------- */
 
 /** Open the index-th receiver (0-based, order of msi_list_devices). */
 MSI_API int  msi_open(msi_dev **out, unsigned index);
 /** Open a receiver by its USB topology path (see msi_device_info_t.path). */
 MSI_API int  msi_open_path(msi_dev **out, const char *path);
-/** Stop streaming if needed, put the hardware to sleep and free the handle. */
+/**
+ * Stop streaming if needed, put the hardware to sleep and free the handle.
+ * Whenever a handle is not streaming (after msi_open() and msi_stop_rx() too)
+ * the tuner is in standby and the ADC asleep; msi_start_rx() wakes them.
+ */
 MSI_API void msi_close(msi_dev *dev);
 /** Device information for an open handle. */
 MSI_API int  msi_get_device_info(msi_dev *dev, msi_device_info_t *info);
@@ -181,9 +199,33 @@ MSI_API double       msi_get_actual_frequency(msi_dev *dev);                 /**
 MSI_API int          msi_set_ppm(msi_dev *dev, double ppm);
 MSI_API double       msi_get_ppm(msi_dev *dev);
 
-/** IF filter bandwidth; 0 = widest that fits the sample rate. */
+/**
+ * Analogue IF filter in the tuner, ahead of the ADC. 0 (the default) picks the
+ * widest filter that fits the sample rate. Otherwise the narrowest filter at
+ * least bw_hz wide is used: 200 kHz, 300 kHz, 600 kHz, 1.536, 5, 6, 7 or 8 MHz.
+ * A narrow filter keeps strong signals outside the channel of interest away
+ * from the ADC, so the gain can go higher before it clips; the spectrum
+ * outside the filter then shows only its skirts. Can change while streaming.
+ */
 MSI_API int          msi_set_bandwidth(msi_dev *dev, uint32_t bw_hz);
 MSI_API uint32_t     msi_get_bandwidth(msi_dev *dev);
+/** The filter widths the tuner offers, narrowest first. Returns the count (8). */
+MSI_API int          msi_list_bandwidths(uint32_t *bw_hz, int max);
+
+/**
+ * Settle hold for fast retuning (off by default). When on, msi_set_frequency()
+ * withholds samples from the moment it is called until the tuner has settled
+ * on the new frequency, so every sample the callback receives after it
+ * returns belongs to the new frequency: a scanner can retune, discard what it
+ * had buffered and use the next samples at once, with no guessed sleep. Each
+ * block's capture time comes from the device's sample counter. settle_us 0
+ * uses the measured settle time for the size of the jump (about 1 ms within a
+ * band, 20 ms across bands); other values override it. Withheld samples are
+ * counted by msi_get_retune_stats(), not as lost.
+ */
+MSI_API int          msi_set_settle_hold(msi_dev *dev, int enabled, unsigned settle_us);
+/** Retunes and samples withheld by the settle hold during this run. Either pointer may be NULL. */
+MSI_API void         msi_get_retune_stats(msi_dev *dev, uint64_t *retunes, uint64_t *held_samples);
 
 /**
  * The MSi001 works in gain reduction: LNA (24 dB step), mixer (19 dB step)

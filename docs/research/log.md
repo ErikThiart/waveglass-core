@@ -467,3 +467,37 @@ Narrow signals, which are most of what the scanner finds, are unaffected.
 - an RDS round trip: 0A groups built, modulated as differential biphase BPSK on 57 kHz, and decoded back to PI 1234, PS "TEST FM" and PTY 9.
 
 **Conclusion.** The driver now does the heavy lifting. Wavedesk keeps only the parts that belong to the app: the band plan, mode classification, history and the user interface. The same processing is available to any C, C++ or Swift program, and through them to the SoapySDR world.
+
+## 2026-12-02 (late): retuning, filters, idle power and plug events
+
+**Question.** Four hardware features were still open: how fast the tuner can hop and how to know when it has settled, what the narrow IF filters really do, whether the tuner can sleep when nobody is streaming, and how to learn about plugging and unplugging as it happens.
+
+**Retuning.** `tools/msi_settle.c` hops between pairs of frequencies while streaming at 2.048 MS/s. It uses the receiver's own 24 MHz harmonics (72, 96, 144 and 432 MHz) as clean test tones, placed at a different offset on each side of the hop. Every 250 µs chunk is classified as old tone, new tone, or neither, so the transient is read from the samples themselves and needs no host timing. With 30 to 80 hops per pair:
+
+| Hop | Synthesizer transient |
+|---|---|
+| 100 kHz, 900 kHz, 24 MHz within VHF | mean 0.07–0.15 ms, max 0.25 ms |
+| 144.2 ↔ 95.8 MHz (band 3 ↔ VHF, LO divider 16 ↔ 32) | mean 0.32–0.43 ms, max 0.75 ms |
+| 432.2 ↔ 143.8 MHz (bands 4/5 ↔ band 3) | mean 0.39–0.50 ms, max 0.5 ms |
+
+The synthesizer is fast: the 8 ms (and 60 ms) waits the scanner used were guesses, 20 to 100 times too long. The real cost is elsewhere. After `msi_set_frequency()` returns, the callback still receives 1.0–2.2 ms of the old frequency, which had already been captured and was on its way over USB. A fixed sleep cannot tell those samples from new ones.
+
+**Settle hold.** Each block's header holds the device's sample counter. Device time is count / rate. The host time a block was captured is device time plus an offset, and the offset is the lower envelope of (transfer completion time − device time), allowed to rise 50 µs per second for clock drift. That envelope only overestimates, by the smallest USB latency seen. While a retune is in progress, blocks are dropped. After it, they are dropped until their capture time passes the end of the call plus a settle margin. The call also waits out any delivery already under way, so nothing from before it can reach the callback after it returns.
+
+The first margins tried were 0.5 ms within a band and 2 ms across. Those let old samples through on 4 of about 770 hops, because the envelope can sit up to about 2 ms late on macOS. The final margins are 2.5 ms within a band and 3 ms across bands. With them, across 1,185 hops in five runs, there were zero bad hops: no old or unsettled sample after the call. Each hop then costs about 5 ms of samples, including those in flight.
+
+In Wavedesk, a 25 s scan of the same 6 bands made 46 sweeps with the hold, against 28 with a fixed 20 ms hold (close to the old behaviour). It found the same signals.
+
+**Leaner retunes.** A retune within a band used to rewrite all nine registers. Now the front-end switches (MSi2500 reg 8), the tuner mode/filter word (reg 0) and the gain are skipped when unchanged, which leaves the two strobes and the three synthesizer words. Mean call time went from 1.12 ms to 0.73 ms over 80 hops. Tuning was still correct on every hop, and the hardware test's 200 live retunes ran without error. `MSI_DEBUG=3` forces full writes, for comparison.
+
+**IF filters.** `tools/msi_filters.c` averages 600 spectra of the receiver's noise at 460 MHz (gain 70) for each filter. The −3 dB widths are 220, 326 and 656 kHz, then 1.66, 4.84, 5.90 and 6.79 MHz, all within 10% of nominal (the 8 MHz filter is wider than the 8.064 MS/s capture). Outside the passband, noise drops to the ADC floor: 43–47 dB down for the narrow filters.
+
+Does a narrow filter help in practice? I listened to three FM stations with automatic gain, the station 150 kHz off centre, and filters of 1.536 MHz, 600 kHz and 300 kHz. Automatic gain rose only 2–3 dB with the 300 kHz filter (63 → 66, 62 → 64 and 52 → 54 dB). This antenna, indoors, has no transmitter close enough to overload the ADC, so the filter is a tool for that situation, not a general improvement. Wavedesk offers it as an option ("Narrow receiver filter"). With it on, the channel sits 40 kHz or more off centre (115 kHz for wide FM) inside the smallest filter that holds it, and the squelch noise floor is measured inside the filter only.
+
+**Idle power.** The tuner (synthesizer, LNA, mixers) is now in standby whenever a handle is not streaming: after open, after stop, and at close. Before, it kept running between `msi_stop_rx()` and `msi_close()`. Over 25 start/stop cycles, first samples arrived 227 ms after start with standby and 228 ms without, so waking costs nothing. How much current this saves is not known: that needs a USB power meter, and the operating system only reports the device's declared 500 mA.
+
+**Plug events.** `msi_monitor_start()` wraps libusb hotplug (macOS, Linux), with a polling fallback (Windows). Receivers already attached are reported first. Erik unplugged the receiver at 22:15:33 and plugged it back in at 22:15:43, and each event was reported as it happened, with the new USB address. Wavedesk now updates its receiver list from these events; before, it only rescanned at launch, so a receiver plugged in later went unnoticed.
+
+**A side finding: bulk mode now re-enumerates the device.** The hardware test's bulk-mode case (alternate setting 3, which never delivered data) used to end in `FAILED`. Tonight it made the receiver drop off the bus and come back at a new address. The monitor showed unplug and plug-in in the same millisecond, with no hand on the cable. The last committed driver does the same, so this is not caused by these changes. The likely cause is the host or the move to a direct port, but that is not known. The test now accepts either outcome and checks that a fresh open works.
+
+**Conclusion.** Scanning is now limited by the time spent measuring, not by guessed waits. All eight filters are characterised, the tuner sleeps when idle, and applications learn about receivers as they come and go.

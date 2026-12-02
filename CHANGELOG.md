@@ -2,7 +2,20 @@
 
 This project uses [semantic versioning](https://semver.org). The public API is the contents of `include/msi2500.h` and `include/msi2500_dsp.h`.
 
-## Unreleased
+## Unreleased (0.10.0)
+
+### Added
+- Settle hold for fast retuning: `msi_set_settle_hold`, `msi_get_retune_stats`. When it is on, no sample from before a retune or from the tuner settling reaches the callback after `msi_set_frequency` returns. Settle times were measured on hardware (0.1–0.75 ms). The held window is 2.5 ms within a band and 3 ms across bands, measured from the end of the call.
+- Plug and unplug monitor: `msi_monitor_start`, `msi_monitor_stop`, using libusb hotplug events with a polling fallback.
+- `msi_list_bandwidths`, and measured shapes of all eight IF filters (`docs/API.md`).
+- Tools: `msi_settle` (retune behaviour), `msi_filters` (filter shapes), `msi_monitor` (plug events).
+
+### Changed
+- The tuner is put in standby whenever a handle is not streaming: after open and after `msi_stop_rx`, as well as at close.
+- A retune within a band writes only the synthesizer registers, 5 control transfers instead of 9, and takes 0.73 ms instead of 1.12 ms.
+- The SoapySDR module takes its bandwidth list from `msi_list_bandwidths`.
+- The hardware test accepts the receiver re-enumerating when bulk mode is selected, which this host started doing in December 2026. It then checks that a fresh open works.
+
 
 ### Changed
 - Gain mapping uses each band's measured LNA step (24 dB up to band 3, 7 dB in bands 4/5, 5 dB in L-band) instead of 24 dB everywhere. At 600 MHz the old mapping made the signal drop 11 dB when the gain went up from 18 to 24. `msi_get_gain` reports the true total, and the gain is re-split on band changes.

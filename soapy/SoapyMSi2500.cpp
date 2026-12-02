@@ -248,7 +248,9 @@ public:
     double getBandwidth(const int, const size_t) const override { return msi_get_bandwidth(dev_); }
     std::vector<double> listBandwidths(const int, const size_t) const override
     {
-        return { 200e3, 300e3, 600e3, 1.536e6, 5e6, 6e6, 7e6, 8e6 };
+        uint32_t bw[8];
+        int n = msi_list_bandwidths(bw, 8);
+        return std::vector<double>(bw, bw + (n < 8 ? n : 8));
     }
 
 private:

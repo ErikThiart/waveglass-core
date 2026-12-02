@@ -34,6 +34,14 @@ int main(void)
     CHECK(msi_set_sample_rate(NULL, 2048000) == MSI_ERR_ARG, "NULL set_sample_rate");
     CHECK(msi_set_frequency(NULL, 100000000) == MSI_ERR_ARG, "NULL set_frequency");
     CHECK(msi_set_bandwidth(NULL, 0) == MSI_ERR_ARG, "NULL set_bandwidth");
+    CHECK(msi_set_settle_hold(NULL, 1, 0) == MSI_ERR_ARG, "NULL set_settle_hold");
+    msi_get_retune_stats(NULL, NULL, NULL);
+    CHECK(msi_monitor_start(NULL, NULL, NULL) == MSI_ERR_ARG, "monitor needs out and cb");
+    msi_monitor_stop(NULL);
+    {
+        uint32_t bw[8];
+        CHECK(msi_list_bandwidths(bw, 8) == 8 && bw[0] == 200000 && bw[7] == 8000000, "public filter list");
+    }
     CHECK(msi_set_gain(NULL, 40) == MSI_ERR_ARG, "NULL set_gain");
     CHECK(msi_set_gain_reduction(NULL, 0, 0, 0) == MSI_ERR_ARG, "NULL set_gain_reduction");
     CHECK(msi_set_ppm(NULL, 1) == MSI_ERR_ARG, "NULL set_ppm");

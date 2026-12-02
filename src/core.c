@@ -153,6 +153,27 @@ int msi_core_pick_bandwidth(uint32_t requested, uint32_t rate, uint8_t *code, ui
     return MSI_OK;
 }
 
+int msi_core_list_bandwidths(uint32_t *out, int max)
+{
+    for (int i = 0; i < (int)BW_COUNT && out && i < max; i++) out[i] = bw_table[i].hz;
+    return (int)BW_COUNT;
+}
+
+/*
+ * How long the tuner takes to settle after a retune, from the moment the
+ * last register write completes (measured, research log 2026-12-02,
+ * "retuning"). A jump within one band only moves the synthesizer; a change of
+ * band also switches the LO divider and front end, and the VCO has further
+ * to go.
+ */
+unsigned msi_core_settle_us(uint64_t from, uint64_t to)
+{
+    const msi_band_t *a = msi_core_band_for(from), *b = msi_core_band_for(to);
+    if (!a || !b || a != b) return MSI_SETTLE_BAND_US;
+    uint64_t jump = from > to ? from - to : to - from;
+    return jump <= 2000000 ? MSI_SETTLE_NEAR_US : MSI_SETTLE_FAR_US;
+}
+
 int msi_core_tuner_regs(uint64_t freq, uint32_t bw_req, uint32_t rate, double fref, msi_tuner_regs_t *o)
 {
     if (!o || fref <= 0)

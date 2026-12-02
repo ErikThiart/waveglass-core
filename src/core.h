@@ -63,6 +63,12 @@ typedef struct {
 #define MSI_TUNER_THRESH 3000U
 
 const msi_band_t *msi_core_band_for(uint64_t freq);
+int  msi_core_list_bandwidths(uint32_t *out, int max);
+/* Settle time after a retune from one frequency to another (see core.c). */
+#define MSI_SETTLE_NEAR_US 2500
+#define MSI_SETTLE_FAR_US  2500
+#define MSI_SETTLE_BAND_US 3000
+unsigned msi_core_settle_us(uint64_t from, uint64_t to);
 int  msi_core_pick_bandwidth(uint32_t requested, uint32_t rate, uint8_t *code, uint32_t *hz);
 int  msi_core_tuner_regs(uint64_t freq, uint32_t bw_req, uint32_t rate, double fref, msi_tuner_regs_t *out);
 uint32_t msi_core_gain_reg(const msi_band_t *band, int lna_gr, int mixer_gr, int bb_gr);

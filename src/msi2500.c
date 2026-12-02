@@ -113,6 +113,26 @@ struct msi_dev {
     int                      iso_packets, num_xfers;
     int                      rt_policy;
 
+    /* settle hold (msi_set_settle_hold) */
+    atomic_int               hold_on;
+    unsigned                 hold_us;        /* 0 = measured default for the jump */
+    _Atomic uint64_t         hold_until_ns;  /* 0: not holding; UINT64_MAX: retune in progress */
+    atomic_int               in_deliver;
+    _Atomic uint64_t         st_held, st_retunes;
+
+    /* when each block was captured, from the device's sample counter (USB thread) */
+    uint64_t                 xfer_ns;        /* completion time of the transfer being delivered */
+    uint64_t                 cap_last_ns;
+    double                   cap_off;        /* host minus device time, lower envelope (s) */
+    int                      cap_valid;
+    uint32_t                 cap_seq_last;
+    uint64_t                 cap_seq_hi;
+
+    /* what the tuner holds now, so a retune writes only what changed */
+    int                      tc_valid;
+    uint32_t                 tc_reg8, tc_reg0;
+    const msi_band_t        *tc_band;
+
     /* events */
     msi_event_cb             ev_cb;
     void                    *ev_ctx;
@@ -130,6 +150,13 @@ static uint64_t now_ms(void)
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static uint64_t now_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000u + (uint64_t)ts.tv_nsec;
 }
 
 static void dbg(const msi_dev *d, int level, const char *fmt, ...)
@@ -230,25 +257,36 @@ static int apply_gain(msi_dev *d, const msi_band_t *b)
     return MSI_OK;
 }
 
+/*
+ * Program the tuner for d->freq. A retune within the same band changes only
+ * the synthesizer words (reg3, reg5, reg2 between the two strobes): the
+ * front-end switches, mode/filter word and gain are written only when they
+ * differ from what the tuner already holds. That cuts a retune from nine
+ * control transfers to five (research log 2026-12-02, "retuning").
+ */
 static int apply_tuner(msi_dev *d)
 {
     msi_tuner_regs_t t;
     TRY(msi_core_tuner_regs(d->freq, d->bw_req, d->rate, fref(d), &t));
     uint32_t reg8 = d->reg8_override >= 0 ? (uint32_t)d->reg8_override : t.band->reg8;
-    TRY(wreg(d, 0x08, reg8));
-    TRY(tuner_write(d, 0x00000e));
-    TRY(tuner_write(d, t.reg3));
     {   /* research hook: MSI_IF_MODE=0..3 overrides reg0[13:12] (3 = zero IF) */
         const char *e = getenv("MSI_IF_MODE");
         if (e) t.reg0 = (t.reg0 & ~(3u << 12)) | ((uint32_t)(atoi(e) & 3) << 12);
         const char *b = getenv("MSI_IF_BW");
         if (b) t.reg0 = (t.reg0 & ~(7u << 14)) | ((uint32_t)(atoi(b) & 7) << 14);
     }
-    TRY(tuner_write(d, t.reg0));
+    int full = !d->tc_valid || d->debug >= 3;
+    d->tc_valid = 0;                     /* until every write below has gone through */
+    if (full || reg8 != d->tc_reg8) TRY(wreg(d, 0x08, reg8));
+    TRY(tuner_write(d, 0x00000e));
+    TRY(tuner_write(d, t.reg3));
+    if (full || t.reg0 != d->tc_reg0) TRY(tuner_write(d, t.reg0));
     TRY(tuner_write(d, t.reg5));
     TRY(tuner_write(d, t.reg2));
     TRY(tuner_write(d, 0x00000d));
-    TRY(apply_gain(d, t.band));
+    if (full || t.band != d->tc_band) TRY(apply_gain(d, t.band));
+    d->tc_reg8 = reg8; d->tc_reg0 = t.reg0; d->tc_band = t.band;
+    d->tc_valid = 1;
     d->actual_freq = t.actual_freq;
     d->bw = t.bw_hz;
     return MSI_OK;
@@ -275,11 +313,62 @@ static int is_streaming(msi_dev *d)
 /* ------------------------------------------------------------------------- */
 /* Data path (runs on the USB thread)                                         */
 
+/*
+ * When the last sample of a block was captured, on the host's monotonic
+ * clock. The block header counts samples since START, so device time is
+ * count / rate; the offset to host time is the lower envelope of (transfer
+ * completion time - device time), which the last block of each transfer
+ * brings to within a fraction of a millisecond of the true capture time. The
+ * envelope may rise by 50 us per second to follow the two clocks' drift.
+ */
+static uint64_t block_capture_ns(msi_dev *d, const uint8_t *blk)
+{
+    uint32_t seq = (uint32_t)blk[0] | (uint32_t)blk[1] << 8 | (uint32_t)blk[2] << 16 | (uint32_t)blk[3] << 24;
+    if (d->cap_valid && seq < d->cap_seq_last && d->cap_seq_last - seq > 0x80000000u)
+        d->cap_seq_hi += 1ull << 32;
+    d->cap_seq_last = seq;
+    double rate = d->actual_rate > 0 ? d->actual_rate : d->rate;
+    double dev_t = (double)(d->cap_seq_hi + seq + msi_core_pairs_per_block(d->fmt)) / rate;
+    double host_t = (double)d->xfer_ns * 1e-9;
+    double cand = host_t - dev_t;
+    if (!d->cap_valid) {
+        d->cap_off = cand;
+        d->cap_valid = 1;
+    } else {
+        double leak = (double)(d->xfer_ns - d->cap_last_ns) * 1e-9 * 50e-6;
+        d->cap_off = fmin(cand, d->cap_off + leak);
+    }
+    d->cap_last_ns = d->xfer_ns;
+    double t = dev_t + d->cap_off;
+    return t > 0 ? (uint64_t)(t * 1e9) : 0;
+}
+
+/* Unpack one block to d->out + 2n; returns the samples to keep (0 while a retune settles). */
+static size_t take_block(msi_dev *d, const uint8_t *blk, size_t n)
+{
+    uint64_t hold = atomic_load(&d->hold_until_ns);
+    uint64_t cap = (hold || d->debug >= 2) ? block_capture_ns(d, blk) : 0;
+    if (d->debug >= 2) {
+        uint32_t s = (uint32_t)blk[0] | (uint32_t)blk[1] << 8 | (uint32_t)blk[2] << 16 | (uint32_t)blk[3] << 24;
+        if (d->seq.have_seq && s != d->seq.next_seq)
+            dbg(d, 2, "block seq %08x expected %08x (diff %d)", s, d->seq.next_seq, (int)(s - d->seq.next_seq));
+    }
+    size_t got = msi_core_unpack_block(d->fmt, &d->seq, blk, d->out + 2 * n);
+    if (hold && got) {
+        if (cap < hold) { d->st_held += got; return 0; }
+        atomic_compare_exchange_strong(&d->hold_until_ns, &hold, 0);   /* settled */
+    }
+    return got;
+}
+
 static void deliver(msi_dev *d, const uint8_t *buf, size_t len)
 {
     size_t n = 0;
-    if (!atomic_load(&d->accepting))
+    atomic_store(&d->in_deliver, 1);
+    if (!atomic_load(&d->accepting)) {
+        atomic_store(&d->in_deliver, 0);
         return;
+    }
 
     if (d->carry_len) {
         size_t take = MSI_BLOCK_SIZE - d->carry_len;
@@ -287,18 +376,12 @@ static void deliver(msi_dev *d, const uint8_t *buf, size_t len)
         memcpy(d->carry + d->carry_len, buf, take);
         d->carry_len += take; buf += take; len -= take;
         if (d->carry_len == MSI_BLOCK_SIZE) {
-            n += msi_core_unpack_block(d->fmt, &d->seq, d->carry, d->out + 2 * n);
+            n += take_block(d, d->carry, n);
             d->carry_len = 0;
         }
     }
-    for (; len >= MSI_BLOCK_SIZE; buf += MSI_BLOCK_SIZE, len -= MSI_BLOCK_SIZE) {
-        if (d->debug >= 2) {
-            uint32_t s = (uint32_t)buf[0] | (uint32_t)buf[1] << 8 | (uint32_t)buf[2] << 16 | (uint32_t)buf[3] << 24;
-            if (d->seq.have_seq && s != d->seq.next_seq)
-                dbg(d, 2, "block seq %08x expected %08x (diff %d)", s, d->seq.next_seq, (int)(s - d->seq.next_seq));
-        }
-        n += msi_core_unpack_block(d->fmt, &d->seq, buf, d->out + 2 * n);
-    }
+    for (; len >= MSI_BLOCK_SIZE; buf += MSI_BLOCK_SIZE, len -= MSI_BLOCK_SIZE)
+        n += take_block(d, buf, n);
     if (len) {
         memcpy(d->carry, buf, len);
         d->carry_len = len;
@@ -340,11 +423,13 @@ static void deliver(msi_dev *d, const uint8_t *buf, size_t len)
         atomic_store(&d->got_data, 1);
         if (d->cb) d->cb(d->out, n, d->cb_ctx);
     }
+    atomic_store(&d->in_deliver, 0);
 }
 
 static void LIBUSB_CALL xfer_done(struct libusb_transfer *t)
 {
     msi_dev *d = t->user_data;
+    d->xfer_ns = now_ns();
 
     switch (t->status) {
     case LIBUSB_TRANSFER_COMPLETED:
@@ -481,6 +566,9 @@ static void reset_stream_state(msi_dev *d)
     d->carry_len = 0;
     memset(&d->seq, 0, sizeof d->seq);
     memset(&d->iqc_sums, 0, sizeof d->iqc_sums);   /* the learned correction itself carries over */
+    d->cap_valid = 0;
+    d->cap_seq_hi = 0;
+    atomic_store(&d->hold_until_ns, 0);
     atomic_store(&d->got_data, 0);
     atomic_store(&d->last_data_ms, now_ms());
 }
@@ -507,6 +595,8 @@ static void hw_stop(msi_dev *d)
     usleep(20000);                          /* the device wants a pause before STOP */
     vendor_cmd(d, REQ_STOP_STREAM);
     wreg(d, 0x03, 0x010000);                /* sleep the USB interface / ADC */
+    tuner_write(d, 0x000000);               /* tuner standby: synthesizer, LNA and mixers off */
+    d->tc_valid = 0;
     libusb_set_interface_alt_setting(d->h, 0, 0);
 }
 
@@ -667,6 +757,7 @@ int msi_start_rx(msi_dev *d, msi_rx_cb cb, void *ctx)
     d->cb_ctx = ctx;
     d->wd_consecutive = 0;
     d->st_samples = d->st_usb_err = d->st_stalls = d->st_restarts = 0;   /* stats are per run */
+    d->st_held = d->st_retunes = 0;
     d->st_lost = d->st_gaps = d->st_resyncs = d->st_stale = d->st_startup = 0;
     reset_stream_state(d);
     atomic_store(&d->stop_req, 0);
@@ -788,11 +879,50 @@ int msi_set_frequency(msi_dev *d, uint64_t f)
     pthread_mutex_lock(&d->lock);
     uint64_t old = d->freq;
     d->freq = f;
-    if (is_streaming(d)) r = apply_tuner(d);
-    else                 refresh_derived(d);
+    if (is_streaming(d)) {
+        int hold = atomic_load(&d->hold_on) && f != old;
+        if (hold) {
+            /* from here no block is delivered until the tuner has settled; wait
+               out a delivery already under way so none of the old frequency
+               reaches the callback after this function returns */
+            atomic_store(&d->hold_until_ns, UINT64_MAX);
+            for (int i = 0; i < 20000 && atomic_load(&d->in_deliver); i++) usleep(5);
+        }
+        r = apply_tuner(d);
+        if (hold) {
+            unsigned us = d->hold_us ? d->hold_us : msi_core_settle_us(old, f);
+            atomic_store(&d->hold_until_ns, r ? 0 : now_ns() + (uint64_t)us * 1000u);
+            d->st_retunes++;
+        }
+    } else {
+        refresh_derived(d);
+    }
     if (r) d->freq = old;
     pthread_mutex_unlock(&d->lock);
     return r;
+}
+
+int msi_set_settle_hold(msi_dev *d, int enabled, unsigned settle_us)
+{
+    if (!d || settle_us > 1000000) return MSI_ERR_ARG;
+    pthread_mutex_lock(&d->lock);
+    d->hold_us = settle_us;
+    atomic_store(&d->hold_on, enabled ? 1 : 0);
+    if (!enabled) atomic_store(&d->hold_until_ns, 0);
+    pthread_mutex_unlock(&d->lock);
+    return MSI_OK;
+}
+
+void msi_get_retune_stats(msi_dev *d, uint64_t *retunes, uint64_t *held_samples)
+{
+    if (!d) return;
+    if (retunes) *retunes = d->st_retunes;
+    if (held_samples) *held_samples = d->st_held;
+}
+
+int msi_list_bandwidths(uint32_t *out, int max)
+{
+    return msi_core_list_bandwidths(out, max);
 }
 
 uint64_t msi_get_frequency(msi_dev *d) { return d ? d->freq : 0; }
@@ -1034,6 +1164,8 @@ static int open_common(msi_dev **out, unsigned index, const char *path, int atte
         }
     }
 
+    tuner_write(d, 0x000000);   /* idle in standby until streaming starts */
+
     d->fmt_req   = MSI_FMT_AUTO;
     d->rate      = 2048000;
     d->fmt       = msi_core_resolve_format(d->fmt_req, d->rate);
@@ -1077,6 +1209,106 @@ void msi_close(msi_dev *d)
         libusb_release_interface(d->h, 0);
     }
     destroy(d);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Plug and unplug monitor                                                    */
+
+struct msi_monitor {
+    libusb_context                 *ctx;
+    libusb_hotplug_callback_handle  handle;
+    int                             hotplug;    /* 0: polling fallback */
+    pthread_t                       thread;
+    atomic_int                      stop;
+    msi_hotplug_cb                  cb;
+    void                           *cb_ctx;
+    msi_device_info_t               known[16];  /* polling fallback */
+    int                             nknown;
+};
+
+static int LIBUSB_CALL hotplug_event(libusb_context *ctx, libusb_device *dev,
+                                     libusb_hotplug_event ev, void *user)
+{
+    (void)ctx;
+    msi_monitor *m = user;
+    msi_device_info_t info;
+    describe(dev, &info);
+    m->cb(ev == LIBUSB_HOTPLUG_EVENT_DEVICE_ARRIVED, &info, m->cb_ctx);
+    return 0;
+}
+
+/* Where the platform has no hotplug events (Windows), compare lists twice a second. */
+static void poll_devices(msi_monitor *m)
+{
+    msi_device_info_t now[16];
+    int n = msi_list_devices(now, 16);
+    if (n < 0) return;
+    if (n > 16) n = 16;
+    for (int i = 0; i < m->nknown; i++) {
+        int still = 0;
+        for (int j = 0; j < n; j++) still |= strcmp(m->known[i].path, now[j].path) == 0;
+        if (!still) m->cb(0, &m->known[i], m->cb_ctx);
+    }
+    for (int j = 0; j < n; j++) {
+        int seen = 0;
+        for (int i = 0; i < m->nknown; i++) seen |= strcmp(m->known[i].path, now[j].path) == 0;
+        if (!seen) m->cb(1, &now[j], m->cb_ctx);
+    }
+    memcpy(m->known, now, sizeof now[0] * (size_t)n);
+    m->nknown = n;
+}
+
+static void *monitor_thread(void *arg)
+{
+    msi_monitor *m = arg;
+    while (!atomic_load(&m->stop)) {
+        if (m->hotplug) {
+            struct timeval tv = { 0, 200000 };
+            libusb_handle_events_timeout_completed(m->ctx, &tv, NULL);
+        } else {
+            poll_devices(m);
+            for (int i = 0; i < 10 && !atomic_load(&m->stop); i++) usleep(50000);
+        }
+    }
+    return NULL;
+}
+
+int msi_monitor_start(msi_monitor **out, msi_hotplug_cb cb, void *ctx)
+{
+    if (!out || !cb) return MSI_ERR_ARG;
+    *out = NULL;
+    msi_monitor *m = calloc(1, sizeof *m);
+    if (!m) return MSI_ERR_NOMEM;
+    m->cb = cb;
+    m->cb_ctx = ctx;
+    if (libusb_init(&m->ctx) != 0) { free(m); return MSI_ERR_USB; }
+    m->hotplug = libusb_has_capability(LIBUSB_CAP_HAS_HOTPLUG) && !getenv("MSI_NO_HOTPLUG");
+    if (m->hotplug) {
+        /* ENUMERATE: receivers already attached are reported first, as arrivals */
+        int r = libusb_hotplug_register_callback(m->ctx,
+                    LIBUSB_HOTPLUG_EVENT_DEVICE_ARRIVED | LIBUSB_HOTPLUG_EVENT_DEVICE_LEFT,
+                    LIBUSB_HOTPLUG_ENUMERATE, MSI_VID, MSI_PID, LIBUSB_HOTPLUG_MATCH_ANY,
+                    hotplug_event, m, &m->handle);
+        if (r != LIBUSB_SUCCESS) m->hotplug = 0;
+    }
+    if (pthread_create(&m->thread, NULL, monitor_thread, m) != 0) {
+        if (m->hotplug) libusb_hotplug_deregister_callback(m->ctx, m->handle);
+        libusb_exit(m->ctx);
+        free(m);
+        return MSI_ERR_THREAD;
+    }
+    *out = m;
+    return MSI_OK;
+}
+
+void msi_monitor_stop(msi_monitor *m)
+{
+    if (!m) return;
+    atomic_store(&m->stop, 1);
+    if (m->hotplug) libusb_hotplug_deregister_callback(m->ctx, m->handle);  /* wakes the event loop */
+    pthread_join(m->thread, NULL);
+    libusb_exit(m->ctx);
+    free(m);
 }
 
 /* ------------------------------------------------------------------------- */

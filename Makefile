@@ -49,7 +49,8 @@ else
   SONAME_LINK := libmsi2500.so.$(MAJOR)
 endif
 
-TOOLS := $(BUILD)/msi_info $(BUILD)/msi_rx $(BUILD)/msi_psd $(BUILD)/msi_fm $(BUILD)/msi_glitch
+TOOLS := $(BUILD)/msi_info $(BUILD)/msi_rx $(BUILD)/msi_psd $(BUILD)/msi_fm $(BUILD)/msi_glitch \
+         $(BUILD)/msi_settle $(BUILD)/msi_filters $(BUILD)/msi_monitor
 
 all: $(STATIC) $(SHARED) $(TOOLS) $(BUILD)/libmsi2500.pc
 
@@ -69,6 +70,10 @@ $(SHARED): $(OBJS)
 
 $(BUILD)/msi_rx: tools/msi_rx.c $(STATIC)
 	$(CC) $(ALL_CFLAGS) $(LDFLAGS) -o $@ $< $(STATIC) $(LDLIBS)
+
+# hardware research tools built on the library (docs/research/log.md)
+$(BUILD)/msi_settle $(BUILD)/msi_filters $(BUILD)/msi_monitor: $(BUILD)/%: tools/%.c $(STATIC)
+	$(CC) $(ALL_CFLAGS) -Wno-conversion -Wno-shadow -Wno-double-promotion $(LDFLAGS) -o $@ $< $(STATIC) $(LDLIBS)
 
 $(BUILD)/msi_info: tools/msi_info.c | $(BUILD)
 	$(CC) $(ALL_CFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS)
