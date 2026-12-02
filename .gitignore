@@ -5,3 +5,8 @@ captures/
 *.wav
 *.dSYM/
 build-soapy/
+.DS_Store
+docs/paper/*.aux
+docs/paper/*.log
+docs/paper/*.out
+docs/paper/*.toc
