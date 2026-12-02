@@ -11,6 +11,7 @@
 #include <SoapySDR/Formats.hpp>
 #include <SoapySDR/Logger.hpp>
 #include <SoapySDR/Registry.hpp>
+#include <SoapySDR/Modules.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -305,5 +306,8 @@ SoapySDR::KwargsList findMSi2500(const SoapySDR::Kwargs &args)
 SoapySDR::Device *makeMSi2500(const SoapySDR::Kwargs &args) { return new MSi2500Device(args); }
 
 SoapySDR::Registry registerMSi2500("msi2500", &findMSi2500, &makeMSi2500, SOAPY_SDR_ABI_VERSION);
+
+/* shown by SoapySDRUtil --info next to the module path */
+SoapySDR::ModuleVersion moduleVersion(MSI2500_VERSION);
 
 } // namespace

@@ -11,7 +11,9 @@
 #include "msi2500.h"
 
 #include <math.h>
+#if defined(__APPLE__)
 #include <mach/mach.h>
+#endif
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -54,10 +56,20 @@ static double now_s(void)
 
 static size_t rss_kb(void)
 {
+#if defined(__APPLE__)
     mach_task_basic_info_data_t info;
     mach_msg_type_number_t n = MACH_TASK_BASIC_INFO_COUNT;
     if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &n) != KERN_SUCCESS) return 0;
     return (size_t)(info.resident_size / 1024);
+#else
+    /* Linux: resident pages from /proc/self/statm */
+    long pages = 0, resident = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f) return 0;
+    int ok = fscanf(f, "%ld %ld", &pages, &resident) == 2;
+    fclose(f);
+    return ok ? (size_t)resident * (size_t)sysconf(_SC_PAGESIZE) / 1024 : 0;
+#endif
 }
 
 static msi_dev *open_dev(void)

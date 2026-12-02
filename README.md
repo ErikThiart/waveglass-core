@@ -25,6 +25,8 @@ An independent userspace driver for USB software-defined radio receivers built o
 
 You need libusb and pkg-config (`brew install libusb pkg-config` on macOS, `apt install libusb-1.0-0-dev pkg-config` on Debian/Ubuntu).
 
+On Linux, run `sudo linux/setup.sh` once so the receiver works without root and the kernel's own driver leaves it alone.
+
 ```bash
 make              # libraries and tools in build/
 make test         # unit and API tests (no hardware needed)

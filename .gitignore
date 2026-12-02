@@ -4,3 +4,4 @@ captures/
 *.cs16
 *.wav
 *.dSYM/
+build-soapy/

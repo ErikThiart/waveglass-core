@@ -1,0 +1,4 @@
+# Mirics MSi2500 / MSi001 receivers (SDRplay RSP1 and "MSI.SDR" clones).
+# Lets the logged-in desktop user (uaccess) and members of plugdev open the
+# receiver without root.
+SUBSYSTEM=="usb", ATTRS{idVendor}=="1df7", ATTRS{idProduct}=="2500", MODE="0660", GROUP="plugdev", TAG+="uaccess"
