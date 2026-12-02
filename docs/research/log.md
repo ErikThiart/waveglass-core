@@ -408,3 +408,24 @@ SoapySDR 0.9.0 from Homebrew on the iMac, module built with the new `make soapy`
 - Rate test through SoapySDR: 2.39 MS/s at 2.4 and 7.99 MS/s at 8 MS/s sustained, no overflows reported.
 
 *Pass.* Applications such as CubicSDR and SDRangel can now use the receiver through this driver.
+
+## 2026-12-02 (evening): telling transmitters apart from a scanner
+
+**Question.** Can a sweeping scanner (7.2 MS/s, 8192-point FFT, 879 Hz bins, 16 averages per hop, about 18 ms on each frequency) tell the individual radios on one voice channel apart, with no demodulation?
+
+**Method.** For each detection, take the power-weighted centroid of the linear spectrum over the −10 dB extent of the signal. That gives the centre frequency to a fraction of a bin. The *offset* is centroid minus channel centre. The *channel SNR* is the summed signal power over the summed local noise floor across the same bins. Both go into a per-channel set of transmitters:
+
+- Offset is the identity. Measurements join the nearest transmitter within max(220 Hz, 1.5 σ_offset).
+- Level only separates radios whose offsets agree, and only from an established steady station (σ_level < 3 dB over at least 10 samples). A handheld's level swings 15–20 dB between calls, so level must not split it.
+- A transmission in progress keeps its transmitter unless the offset clearly jumps. That covers talk-back within the 8 s join gap.
+- Statistics are exponentially weighted (window of about 40 samples), so slow crystal drift with temperature is followed.
+- Type comes from the level spread: σ < 3 dB means fixed (base, repeater), and σ > 5.5 dB means mobile.
+
+**Synthetic test** (`make build/fptest`). Three weeks on one channel: a base at +320 Hz and 26 dB (σ 1.2 dB), a handheld at −450 Hz and 14 dB (σ 7 dB between calls), and a one-off at +1200 Hz. Measurement noise is 90 Hz in offset. Result: both regulars found, offsets within 15 Hz, types correct, call counts exact (84 and 42), and the one-off kept apart. An earlier version used a joint offset-and-level distance and split the handheld into four "transmitters". Level has to be secondary.
+
+**Limits.**
+- The receiver's own error (about 1.35 ppm here) shifts every offset on a channel equally. So offsets are only meaningful within one channel and one receiver.
+- Two radios whose crystals happen to agree within about 200 Hz and that arrive at similar strength can't be separated this way. CTCSS tone or audio features would need a demodulator on each hit.
+- FM voice moves the centroid around. Short hops measure it with roughly 80–100 Hz spread, and averaging over a call reduces that.
+
+**Next.** Validate against known stations, for example a marine coast station versus vessel traffic on the same channel, once the antenna is outdoors.
