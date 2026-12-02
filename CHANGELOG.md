@@ -2,29 +2,20 @@
 
 This project uses [semantic versioning](https://semver.org). The public API is the contents of `include/msi2500.h` and `include/msi2500_dsp.h`.
 
-## Unreleased (0.10.0)
+## 1.0.0 (2026-12-02)
+
+The first stable release. From here the API in `msi2500.h` and `msi2500_dsp.h` follows semantic versioning: no breaking changes before 2.0.
+
+Tested on macOS (Apple Silicon) and Linux (x86_64 laptop) with the same receiver: zero sample loss at every rate up to 12 MS/s, live FM stereo with RDS, unplug and replug mid-stream, and the SoapySDR module at full speed. CI builds and tests on macOS Apple Silicon, macOS Intel, Linux x86_64 and Linux arm64.
 
 ### Added
+- Linux setup: `linux/setup.sh` installs a udev rule for access without root and blacklists the kernel's own `msi2500`/`msi001` drivers (`--remove` undoes it).
+- Packaging: a Homebrew formula (`packaging/homebrew/`) and a Debian package script (`packaging/debian/`).
+- The SoapySDR module reports its version to `SoapySDRUtil --info`.
 - Settle hold for fast retuning: `msi_set_settle_hold`, `msi_get_retune_stats`. When it is on, no sample from before a retune or from the tuner settling reaches the callback after `msi_set_frequency` returns. Settle times were measured on hardware (0.1–0.75 ms). The held window is 2.5 ms within a band and 3 ms across bands, measured from the end of the call.
 - Plug and unplug monitor: `msi_monitor_start`, `msi_monitor_stop`, using libusb hotplug events with a polling fallback.
 - `msi_list_bandwidths`, and measured shapes of all eight IF filters (`docs/API.md`).
 - Tools: `msi_settle` (retune behaviour), `msi_filters` (filter shapes), `msi_monitor` (plug events).
-
-### Changed
-- The tuner is put in standby whenever a handle is not streaming: after open and after `msi_stop_rx`, as well as at close.
-- A retune within a band writes only the synthesizer registers, 5 control transfers instead of 9, and takes 0.73 ms instead of 1.12 ms.
-- The SoapySDR module takes its bandwidth list from `msi_list_bandwidths`.
-- The hardware test accepts the receiver re-enumerating when bulk mode is selected, which this host started doing in December 2026. It then checks that a fresh open works.
-
-
-### Changed
-- Gain mapping uses each band's measured LNA step (24 dB up to band 3, 7 dB in bands 4/5, 5 dB in L-band) instead of 24 dB everywhere. At 600 MHz the old mapping made the signal drop 11 dB when the gain went up from 18 to 24. `msi_get_gain` reports the true total, and the gain is re-split on band changes.
-- `msi_set_frequency` returns `MSI_ERR_UNSUPPORTED` for 250–420 MHz, which the MSi001 cannot tune (VCO range against LO dividers, measured). Earlier versions accepted it and delivered noise.
-
-- `msi_get_reference_spurs` also lists the digital tone pair at ±9/32 × rate for sample rates that are multiples of 2.048 MS/s.
-- `msi_rx` defaults to 2.4 MS/s (2.048 MS/s carries that tone pair at −49 dBFS).
-
-### Added
 - Signal-processing library, `include/msi2500_dsp.h` (guide: `docs/DSP.md`), built into libmsi2500:
   - `msid_spectrum`: smoothed or averaged power spectrum, DC removal, and an envelope-variation measure for telling modulations apart;
   - `msid_demod`: channel tuning, filtering and demodulation to 48 kHz audio for WFM, NFM, AM, USB and LSB, with squelch, channel power and the FM multiplex;
@@ -40,6 +31,25 @@ This project uses [semantic versioning](https://semver.org). The public API is t
 - `msi_rx -I` (IQ correction) and `-A` (automatic gain).
 - Research hooks `MSI_IF_MODE` and `MSI_IF_BW`. Low-IF modes were tested and do not help on this hardware (research log 2026-12-02).
 - `msi_get_level` reports the average and peak input level in dBFS, with or without AGC.
+
+### Changed
+- The tuner is put in standby whenever a handle is not streaming: after open and after `msi_stop_rx`, as well as at close.
+- A retune within a band writes only the synthesizer registers, 5 control transfers instead of 9, and takes 0.73 ms instead of 1.12 ms.
+- The SoapySDR module takes its bandwidth list from `msi_list_bandwidths`.
+- Gain mapping uses each band's measured LNA step (24 dB up to band 3, 7 dB in bands 4/5, 5 dB in L-band) instead of 24 dB everywhere. At 600 MHz the old mapping made the signal drop 11 dB when the gain went up from 18 to 24. `msi_get_gain` reports the true total, and the gain is re-split on band changes.
+- `msi_set_frequency` returns `MSI_ERR_UNSUPPORTED` for 250–420 MHz, which the MSi001 cannot tune (VCO range against LO dividers, measured). Earlier versions accepted it and delivered noise.
+- `msi_get_reference_spurs` also lists the digital tone pair at ±9/32 × rate for sample rates that are multiples of 2.048 MS/s.
+- `msi_rx` defaults to 2.4 MS/s (2.048 MS/s carries that tone pair at −49 dBFS).
+- Bulk transfer mode is refused: `msi_set_transfer(dev, MSI_XFER_BULK)` returns `MSI_ERR_UNSUPPORTED`. It never delivered data on any unit tested, and on some hosts selecting it makes the receiver drop off the bus. The enum value stays for source compatibility, and `MSI_EXPERIMENTAL_BULK=1` re-enables it for research. `msi_rx -B` is no longer documented.
+- Linux: the hardware tests build there (memory use is read from `/proc`).
+
+### Known limits
+- One physical unit has been tested in depth. Clones of this design vary, so other units may differ in spurs, crystal error and filter shapes.
+- HF (the AM path below 50 MHz) and L-band (above 960 MHz) tune and lock, checked with the receiver's own 24 MHz markers, but have not yet been checked on real off-air signals: HF needs an outdoor antenna, and no ADS-B was received indoors. The gain steps in those two paths are approximate.
+- 250–420 MHz cannot be tuned by the MSi001 (`MSI_ERR_UNSUPPORTED`).
+- This board has no bias-T and no external clock input, so the driver offers neither.
+- Windows is untested. libusb supports it, but the receiver needs a WinUSB driver bound with a tool such as Zadig.
+- On macOS, the host controller can drop about 0.3–2 isochronous transfers (2 ms each) per minute under heavy load. Every drop is detected and counted in the stats.
 
 ## 0.9.0 (2026-12-01)
 

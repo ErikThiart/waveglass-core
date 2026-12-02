@@ -2,7 +2,11 @@
 
 An independent userspace driver for USB software-defined radio receivers built on the Mirics **MSi2500** USB bridge and **MSi001** tuner (USB ID `1df7:2500`). That covers the original SDRplay RSP1 and the many "MSI.SDR" clones. It uses libusb, so on macOS it needs no kernel extension.
 
-**Status: 0.10.0, a release candidate for a stable 1.0 API.** It is tested on real hardware with zero sample loss at every rate up to 12 MS/s, automatic recovery from stalls and unplugs, and CI on macOS (Apple Silicon and Intel) and Linux.
+**Status: 1.0.0, stable.** The API follows semantic versioning. Tested on real hardware on macOS and Linux with zero sample loss at every rate up to 12 MS/s, live FM stereo with RDS, and unplug and replug mid-stream. CI builds and tests on macOS (Apple Silicon and Intel) and Linux (x86_64 and arm64).
+
+## Supported hardware
+
+Anything that shows up as USB `1df7:2500`: the original SDRplay RSP1 and the "MSI.SDR" receivers sold under many names. Run `msi_info` with the receiver plugged in to check. Later SDRplay models (RSP1A, RSP2, RSPdx and newer) have different USB IDs and are not supported.
 
 ## Features
 
@@ -21,11 +25,23 @@ An independent userspace driver for USB software-defined radio receivers built o
 - Thread-safe API, shared and static libraries, pkg-config, and universal macOS binaries
 - Signal processing for applications (`msi2500_dsp.h`): spectrum, demodulators for wide FM, narrow FM, AM, USB and LSB with squelch, signal detection, RDS, and Mode S / ADS-B. Uses Accelerate on Apple and NEON on ARM; wide FM at 12 MS/s takes about 4% of one core
 
-## Build
+## Install
 
-You need libusb and pkg-config (`brew install libusb pkg-config` on macOS, `apt install libusb-1.0-0-dev pkg-config` on Debian/Ubuntu).
+**macOS (Homebrew).** No kernel extension or driver install is needed.
 
-On Linux, run `sudo linux/setup.sh` once so the receiver works without root and the kernel's own driver leaves it alone.
+```bash
+brew install ErikThiart/sdr/msi2500-sdr
+```
+
+**Debian and Ubuntu.** Download the `.deb` files for your architecture from the [releases page](https://github.com/ErikThiart/msi2500-sdr/releases), then:
+
+```bash
+sudo apt install ./msi2500-sdr_*.deb ./soapysdr-module-msi2500_*.deb
+```
+
+The package includes a udev rule, so the receiver works without root, and keeps the kernel's own `msi2500` driver off it. Unplug and replug the receiver once after installing. To build the packages yourself, run `packaging/debian/build-deb.sh`.
+
+**From source.** You need libusb and pkg-config (`brew install libusb pkg-config` on macOS, `apt install libusb-1.0-0-dev pkg-config` on Debian/Ubuntu). On Linux, also run `sudo linux/setup.sh` once for the udev rule and the kernel-driver blacklist.
 
 ```bash
 make              # libraries and tools in build/
@@ -47,6 +63,8 @@ Swift apps can depend on the repository directly with Swift Package Manager (pro
 | `build/msi_psd` | Averaged spectrum of a capture: peaks, an ASCII plot and CSV |
 | `build/msi_fm` | Demodulate wideband FM from a 2.4 MS/s capture to WAV; also measures crystal error from the stereo pilot |
 | `build/msi_glitch` | Check a capture for unpacking or sample-drop artifacts |
+| `build/msi_monitor` | Print plug and unplug events as they happen |
+| `build/msi_settle`, `build/msi_filters` | Measure retune settling and the IF filter shapes (research) |
 
 Example: record and listen to an FM station at 104.9 MHz.
 
@@ -92,6 +110,15 @@ SOAPY_SDR_PLUGIN_PATH=$PWD/build/soapy SoapySDRUtil --probe="driver=msi2500"
 ```
 
 In the application, pick the device labelled "MSi2500 SDR". Automatic gain is the gain mode, and "DC offset correction" turns on the driver's DC and mirror-image correction. Avoid sample rates that are multiples of 2.048 MS/s, which carry a built-in tone pair; the module doesn't offer them in its list.
+
+## Known limits
+
+- One unit has been tested in depth. Clones vary, so spurs, crystal error and filter shapes may differ on yours. Reports are welcome.
+- HF (below 50 MHz) and L-band (above 960 MHz) tune and lock, but have not yet been checked on real off-air signals.
+- The MSi001 cannot tune 250–420 MHz; the driver returns `MSI_ERR_UNSUPPORTED` there.
+- There is no bias-T and no external clock input on this hardware.
+- Bulk USB transfers are not supported (they never delivered data); isochronous transfers are used.
+- Windows is untested. libusb supports it, but the receiver needs the WinUSB driver bound to it first, for example with Zadig.
 
 ## Research
 

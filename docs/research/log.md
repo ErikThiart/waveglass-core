@@ -501,3 +501,13 @@ Does a narrow filter help in practice? I listened to three FM stations with auto
 **A side finding: bulk mode now re-enumerates the device.** The hardware test's bulk-mode case (alternate setting 3, which never delivered data) used to end in `FAILED`. Tonight it made the receiver drop off the bus and come back at a new address. The monitor showed unplug and plug-in in the same millisecond, with no hand on the cable. The last committed driver does the same, so this is not caused by these changes. The likely cause is the host or the move to a direct port, but that is not known. The test now accepts either outcome and checks that a fresh open works.
 
 **Conclusion.** Scanning is now limited by the time spent measuring, not by guessed waits. All eight filters are characterised, the tuner sleeps when idle, and applications learn about receivers as they come and go.
+
+## 2026-12-02 (night): Linux, and release 1.0
+
+**Linux.** The same receiver was moved to an x86_64 Linux laptop. The driver, tools and SoapySDR module built with no warnings. The hardware suite passed 92 of 92 checks, with zero sample loss at every rate up to 12 MS/s and 200 live changes of tuning, gain and bandwidth without an error (retunes under 2 ms). Through the SoapySDR module the stream ran at full speed at 2.4, 8 and 12 MS/s. Off air, an FM station at 93.0 MHz played in stereo and the DSP library decoded its RDS name. The scanner found 8 stations between 88 and 96 MHz, and the stereo pilot put the crystal 1.8 ppm off. No ADS-B came through in 20 s at 1090 MHz, which says more about an indoor antenna than the driver. Pulling the cable mid-stream was reported once, after about 66 million samples with none lost, and a fresh open after replugging streamed cleanly.
+
+Two Linux fixes came out of it: the hardware test read memory use only through Mach, and there was no setup for non-root access. `linux/setup.sh` now installs a udev rule and blacklists the in-kernel `msi2500`/`msi001` V4L2 drivers.
+
+**Bulk mode removed for 1.0.** Alternate setting 3 never delivered a sample on any unit, and since early December it has made the receiver re-enumerate on the test Mac. `msi_set_transfer(MSI_XFER_BULK)` now returns `MSI_ERR_UNSUPPORTED`. `MSI_EXPERIMENTAL_BULK=1` keeps it reachable for protocol work.
+
+**What 1.0 means.** The API in both headers is frozen under semantic versioning. Open questions that need hardware or a better antenna rather than code: HF and L-band on real signals, the exact LNA step in those two paths, and how much clones differ from this unit.

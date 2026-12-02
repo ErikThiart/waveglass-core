@@ -64,7 +64,7 @@ Opening checks that the device answers a control request. If the control endpoin
 |---|---|---|
 | `msi_set_sample_rate` | 1.3–12.096 MS/s | `MSI_ERR_BUSY` |
 | `msi_set_format` | `MSI_FMT_AUTO`, `14BIT`, `12BIT`, `10BIT`, `8BIT` | `MSI_ERR_BUSY` |
-| `msi_set_transfer` | `MSI_XFER_ISOC` (default), `MSI_XFER_BULK` (experimental, see below) | `MSI_ERR_BUSY` |
+| `msi_set_transfer` | `MSI_XFER_ISOC` (default and only supported mode; `MSI_XFER_BULK` returns `MSI_ERR_UNSUPPORTED`, see below) | `MSI_ERR_BUSY` |
 | `msi_set_frequency` | 100 kHz–2 GHz, except 250–420 MHz (`MSI_ERR_UNSUPPORTED`; check with `msi_frequency_supported`) | live |
 | `msi_set_bandwidth` | 0 (auto) or 200 kHz–8 MHz, rounded up to 200k / 300k / 600k / 1.536M / 5M / 6M / 7M / 8M (`msi_list_bandwidths`) | live |
 | `msi_set_gain` | 0–102 dB total | live |
@@ -198,10 +198,12 @@ The boards tested leak harmonics of their own 24 MHz reference into the antenna 
 | `MSI_DEBUG=1` | Log events, restarts and USB errors to stderr. `2` also logs sample-counter gaps. |
 | `MSI_RT=0` | Do not request real-time scheduling for the USB thread. |
 | `MSI_ISO_PACKETS`, `MSI_NUM_XFERS` | Isochronous queue geometry (default 16 × 128, about 256 ms). |
+| `MSI_EXPERIMENTAL_BULK=1` | Allow `MSI_XFER_BULK` (research only, see Platform notes). |
 | `MSI_REG8`, `MSI_ALT`, `MSI_EXTRA_REGS`, `MSI_IF_MODE`, `MSI_IF_BW` | Research hooks for protocol work (`MSI_IF_MODE` sets the tuner IF mode bits, see the research log of 2026-12-02). Not for production use. |
 
 ## Platform notes
 
 - **macOS.** No driver install is needed. The USB thread asks for the time-constraint (real-time) scheduling class, which kept a 12 MS/s stream intact at a load average of 30–40.
 - **Linux.** Run `sudo linux/setup.sh` once. It installs a udev rule (`linux/60-msi2500.rules`) so the logged-in user and the `plugdev` group can open the receiver without root, and blacklists the in-tree `msi2500` and `msi001` V4L2 modules (`linux/msi2500-blacklist.conf`). The library also detaches the kernel module automatically, so the blacklist mainly keeps it from creating a stray `/dev/swradio` device. `sudo linux/setup.sh --remove` undoes it. If the SoapyMiri module (`soapysdr-module-mirisdr`) is installed as well, SoapySDR applications list the receiver twice; pick the `msi2500` entry. Real-time scheduling needs `CAP_SYS_NICE`; without it the library continues at normal priority.
-- **Bulk mode.** The device advertises a bulk alternate setting (3), but none of the units tested ever sent data on it. The watchdog used to report `FAILED`. Since early December 2026, selecting it on the test Mac makes the receiver drop off the bus and re-enumerate, so the handle reports `DISCONNECTED` and has to be opened again. Use isochronous transfers.
+- **Bulk mode is not supported.** The device advertises a bulk alternate setting (3), but none of the units tested ever sent data on it, and on some hosts selecting it makes the receiver drop off the bus and re-enumerate. Since 1.0, `msi_set_transfer(dev, MSI_XFER_BULK)` returns `MSI_ERR_UNSUPPORTED`. Setting `MSI_EXPERIMENTAL_BULK=1` in the environment re-enables it for protocol research.
+- **Windows.** Untested. libusb supports Windows, but the receiver first needs the WinUSB driver bound to it, for example with Zadig.

@@ -134,12 +134,12 @@ install: all
 	ln -sf $(notdir $(SHARED)) "$(DESTDIR)$(LIBDIR)/$(notdir $(SHARED_LINK))"
 	$(if $(SONAME_LINK),ln -sf $(notdir $(SHARED)) "$(DESTDIR)$(LIBDIR)/$(SONAME_LINK)")
 	install -m 644 $(BUILD)/libmsi2500.pc "$(DESTDIR)$(LIBDIR)/pkgconfig/"
-	install -m 755 $(BUILD)/msi_info $(BUILD)/msi_rx $(BUILD)/msi_psd $(BUILD)/msi_fm "$(DESTDIR)$(BINDIR)/"
+	install -m 755 $(BUILD)/msi_info $(BUILD)/msi_rx $(BUILD)/msi_psd $(BUILD)/msi_fm $(BUILD)/msi_monitor "$(DESTDIR)$(BINDIR)/"
 
 uninstall:
 	rm -f "$(DESTDIR)$(INCDIR)/msi2500.h" "$(DESTDIR)$(INCDIR)/msi2500_dsp.h" "$(DESTDIR)$(LIBDIR)"/libmsi2500.* \
 	      "$(DESTDIR)$(LIBDIR)/pkgconfig/libmsi2500.pc" \
-	      "$(DESTDIR)$(BINDIR)/msi_info" "$(DESTDIR)$(BINDIR)/msi_rx" "$(DESTDIR)$(BINDIR)/msi_psd" "$(DESTDIR)$(BINDIR)/msi_fm"
+	      "$(DESTDIR)$(BINDIR)/msi_info" "$(DESTDIR)$(BINDIR)/msi_rx" "$(DESTDIR)$(BINDIR)/msi_psd" "$(DESTDIR)$(BINDIR)/msi_fm" "$(DESTDIR)$(BINDIR)/msi_monitor"
 
 DISTNAME := libmsi2500-$(VERSION)-$(shell uname -s | tr A-Z a-z)-$(if $(ARCHS),$(subst $() ,-,$(ARCHS)),$(shell uname -m))
 

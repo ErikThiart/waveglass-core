@@ -63,7 +63,6 @@ static void usage(const char *p)
         "  -p <ppm>     crystal correction in ppm (default 0)\n"
         "  -I           DC and IQ-imbalance correction\n"
         "  -A           automatic gain (-g sets the starting gain)\n"
-        "  -B           use bulk transfers instead of isochronous (experimental)\n"
         "  -d <index>   device index (default 0)\n"
         "  -P <path>    open the device at this USB path (see -l)\n"
         "  -l           list attached devices and exit\n"

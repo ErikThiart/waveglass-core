@@ -1037,6 +1037,10 @@ void msi_get_level(msi_dev *d, float *rms, float *peak)
 int msi_set_transfer(msi_dev *d, msi_xfer_t mode)
 {
     if (!d || (mode != MSI_XFER_ISOC && mode != MSI_XFER_BULK)) return MSI_ERR_ARG;
+    /* Bulk (alternate setting 3) has never delivered a sample on any unit tested,
+       and on some hosts selecting it makes the receiver drop off the bus. It stays
+       reachable for research only (research log, "retuning"). */
+    if (mode == MSI_XFER_BULK && !getenv("MSI_EXPERIMENTAL_BULK")) return MSI_ERR_UNSUPPORTED;
     int r = MSI_OK;
     pthread_mutex_lock(&d->lock);
     if (is_streaming(d)) r = MSI_ERR_BUSY;

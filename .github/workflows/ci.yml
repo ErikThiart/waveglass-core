@@ -144,11 +144,46 @@ jobs:
           name: libmsi2500-macos-universal
           path: dist/*.tar.gz*
 
+  deb:
+    name: Debian package (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    needs: build-test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-24.04 }
+          - { arch: arm64, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build dependencies
+        run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev pkg-config cmake libsoapysdr-dev soapysdr-tools
+      - name: Build packages
+        run: packaging/debian/build-deb.sh
+      - name: Install and check
+        run: |
+          sudo apt-get install -y ./dist/msi2500-sdr_*.deb ./dist/soapysdr-module-msi2500_*.deb
+          dpkg -L msi2500-sdr
+          test -f /usr/lib/udev/rules.d/60-msi2500.rules
+          test -f /usr/lib/modprobe.d/msi2500-blacklist.conf
+          cat > /tmp/c.c <<'EOF2'
+          #include <msi2500.h>
+          #include <stdio.h>
+          int main(void) { printf("libmsi2500 %s\n", msi_version()); return 0; }
+          EOF2
+          cc /tmp/c.c -o /tmp/c $(pkg-config --cflags --libs libmsi2500) && /tmp/c
+          msi_info || true
+          SoapySDRUtil --info | grep -i msi2500
+      - uses: actions/upload-artifact@v5
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist/*.deb
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
-    needs: universal
+    needs: [universal, deb]
     permissions:
       contents: write
     steps:
@@ -156,6 +191,11 @@ jobs:
       - uses: actions/download-artifact@v5
         with:
           name: libmsi2500-macos-universal
+          path: dist
+      - uses: actions/download-artifact@v5
+        with:
+          pattern: deb-*
+          merge-multiple: true
           path: dist
       - name: Create GitHub release
         env:

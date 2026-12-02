@@ -233,44 +233,13 @@ int main(void)
         CHECK(msi_stop_rx(d) == MSI_OK, "stop when idle is a no-op");
     }
 
-    printf("[6] bulk mode (never delivers on this hardware): it fails cleanly, or the receiver re-enumerates\n");
+    printf("[6] bulk mode is refused (it never delivers and can drop the receiver off the bus)\n");
     {
-        ev_stall = ev_failed = ev_recovered = 0;
-        msi_set_transfer(d, MSI_XFER_BULK);
-        msi_set_watchdog(d, 300, 2);
-        int r = msi_start_rx(d, count_cb, NULL);
-        double t0 = now_s();
-        while (r == MSI_OK && msi_get_state(d) != MSI_STATE_FAILED && msi_get_state(d) != MSI_STATE_DISCONNECTED &&
-               now_s() - t0 < 10) usleep(20000);
-        msi_state_t st = msi_get_state(d);
-        printf("    start %s, state %d after %.1f s, stalls %d, failed %d\n", msi_strerror(r), st, now_s() - t0, ev_stall, ev_failed);
-        if (r == MSI_ERR_NO_DEVICE || st == MSI_STATE_DISCONNECTED) {
-            /* Since early December 2026 this host re-enumerates the receiver when the
-               bulk alternate setting is selected (research log, "retuning"). The
-               handle must then report the loss, and a fresh open must work. */
-            printf("    the receiver re-enumerated; reopening\n");
-            CHECK(msi_stop_rx(d) == MSI_OK && msi_get_state(d) == MSI_STATE_DISCONNECTED, "handle reports the loss");
-            msi_close(d);
-            d = NULL;
-            for (int i = 0; i < 30 && !d; i++) {
-                usleep(200000);
-                if (msi_open(&d, 0) != MSI_OK) d = NULL;
-            }
-            CHECK(d != NULL, "reopen after re-enumeration");
-            if (!d) return 1;
-            msi_set_event_callback(d, event_cb, NULL);
-            msi_set_frequency(d, 100000000);
-            msi_set_gain(d, 50);
-        } else {
-            CHECK(r == MSI_OK, "start bulk");
-            CHECK(st == MSI_STATE_FAILED, "bulk ends FAILED");
-            CHECK(ev_stall == 2 && ev_failed == 1, "events: %d stall/restart, %d failed", ev_stall, ev_failed);
-            CHECK(msi_stop_rx(d) == MSI_OK && msi_get_state(d) == MSI_STATE_IDLE, "stop after failure");
-        }
+        CHECK(msi_set_transfer(d, MSI_XFER_BULK) == MSI_ERR_UNSUPPORTED, "bulk returns UNSUPPORTED");
         msi_set_transfer(d, MSI_XFER_ISOC);
         msi_set_watchdog(d, 1000, 5);
         got = 0;
-        CHECK(msi_start_rx(d, count_cb, NULL) == MSI_OK, "isoc works again after a failed bulk run");
+        CHECK(msi_start_rx(d, count_cb, NULL) == MSI_OK, "isoc still streams");
         usleep(500000);
         CHECK(got > 0, "isoc delivering");
         msi_stop_rx(d);

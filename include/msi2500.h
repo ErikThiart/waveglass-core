@@ -32,10 +32,10 @@
 extern "C" {
 #endif
 
-#define MSI2500_VERSION_MAJOR 0
-#define MSI2500_VERSION_MINOR 10
+#define MSI2500_VERSION_MAJOR 1
+#define MSI2500_VERSION_MINOR 0
 #define MSI2500_VERSION_PATCH 0
-#define MSI2500_VERSION       "0.10.0"
+#define MSI2500_VERSION       "1.0.0"
 
 #if defined(_WIN32)
 #  define MSI_API __declspec(dllexport)
@@ -65,7 +65,7 @@ enum {
 /** Transfer mode. */
 typedef enum {
     MSI_XFER_ISOC = 0,  /**< isochronous, 3 x 1024 bytes per microframe (default, recommended) */
-    MSI_XFER_BULK = 1,  /**< bulk, 512-byte packets. Experimental: no data on units tested so far */
+    MSI_XFER_BULK = 1,  /**< bulk. Not supported: msi_set_transfer() returns MSI_ERR_UNSUPPORTED (see docs/API.md) */
 } msi_xfer_t;
 
 /** ADC packing format on the wire. AUTO picks the deepest format the rate allows. */
@@ -255,6 +255,12 @@ MSI_API void         msi_get_level(msi_dev *dev, float *rms_dbfs, float *peak_db
 MSI_API int          msi_set_iq_correction(msi_dev *dev, int enabled);
 MSI_API int          msi_get_iq_correction(msi_dev *dev);
 
+/**
+ * Transfer mode. Only MSI_XFER_ISOC is supported; MSI_XFER_BULK returns
+ * MSI_ERR_UNSUPPORTED. It never delivered data on any unit tested and can make
+ * the receiver re-enumerate. MSI_EXPERIMENTAL_BULK=1 in the environment
+ * re-enables it for research.
+ */
 MSI_API int          msi_set_transfer(msi_dev *dev, msi_xfer_t mode);
 
 /**
