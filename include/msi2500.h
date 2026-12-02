@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Erik Thiart
 /**
  * @file msi2500.h
- * libmsi2500: userspace driver for Mirics MSi2500 / MSi001 USB SDR receivers
+ * libmsi2500 (Waveglass Core): userspace driver for Mirics MSi2500 / MSi001 USB SDR receivers
  * (USB 1df7:2500: SDRplay RSP1 and the "MSI.SDR" family of clones).
  *
  * The MSi2500 is a USB 2.0 bridge with a dual ADC; the MSi001 is the RF tuner

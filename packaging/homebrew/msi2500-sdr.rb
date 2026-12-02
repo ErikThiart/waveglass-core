@@ -4,7 +4,7 @@
 #   brew install ErikThiart/sdr/msi2500-sdr
 # packaging/homebrew/update.sh fills in url and sha256 for a release tag.
 class Msi2500Sdr < Formula
-  desc "Userspace driver for Mirics MSi2500/MSi001 USB SDR receivers"
+  desc "Waveglass Core: driver for Mirics MSi2500/MSi001 USB SDR receivers"
   homepage "https://github.com/ErikThiart/msi2500-sdr"
   url "https://github.com/ErikThiart/msi2500-sdr/archive/refs/tags/v1.0.0.tar.gz"
   sha256 "REPLACE_WITH_SHA256_OF_THE_TAG_TARBALL"

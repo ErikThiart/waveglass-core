@@ -4,6 +4,9 @@ This project uses [semantic versioning](https://semver.org). The public API is t
 
 ## Unreleased
 
+### Changed
+- The driver is now published as **Waveglass Core**, the open-source part of Waveglass. The library (`libmsi2500`), headers, C API, pkg-config name and SoapySDR driver key (`driver=msi2500`) are unchanged, so nothing that builds against 1.0 needs to change.
+
 ### Fixed
 - Narrow FM audio now passes through a 300 Hz high-pass (4th-order Butterworth). Before, a transmitter off frequency left a constant level in the audio (a handheld 2 kHz off gave −0.29 of full scale), and CTCSS sub-tones came through. Found with a test transmitter; see `docs/research/log.md`.
 

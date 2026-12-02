@@ -122,7 +122,7 @@ How it works:
 - **Centre**: the power-weighted centroid over the extent, in fractional bins. It is good to about a tenth of a bin, which is enough to see a radio's crystal error.
 - **Channel SNR**: summed signal power over summed floor across the extent. It is steadier than the peak SNR for voice.
 
-`msid_spectrum_envelope_cv(s, lo, hi)` measures how much the amplitude of the signal in bins lo..hi varied over the last frame: the standard deviation over the mean of its envelope, taken from an inverse transform of just those bins. FM and plain carriers give about 0. AM and SSB voice give more. Wavedesk combines it with the spectral shape to guess the mode.
+`msid_spectrum_envelope_cv(s, lo, hi)` measures how much the amplitude of the signal in bins lo..hi varied over the last frame: the standard deviation over the mean of its envelope, taken from an inverse transform of just those bins. FM and plain carriers give about 0. AM and SSB voice give more. The Waveglass app combines it with the spectral shape to guess the mode.
 
 ## Aircraft (Mode S / ADS-B)
 

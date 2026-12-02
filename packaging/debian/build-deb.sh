@@ -45,8 +45,8 @@ Depends: libusb-1.0-0 (>= 2:1.0.21)
 Section: hamradio
 Priority: optional
 Homepage: $HOME_URL
-Description: driver for Mirics MSi2500/MSi001 USB SDR receivers
- Userspace driver (libmsi2500) for software-defined radio receivers built on
+Description: Waveglass Core, driver for Mirics MSi2500/MSi001 USB SDR receivers
+ Waveglass Core (libmsi2500) is a userspace driver for software-defined radio receivers built on
  the Mirics MSi2500 bridge and MSi001 tuner (USB 1df7:2500): the SDRplay RSP1
  and "MSI.SDR" clones. Includes the signal-processing library, the command
  line tools, a udev rule for access without root, and a blacklist that keeps
@@ -100,7 +100,7 @@ Section: hamradio
 Priority: optional
 Homepage: $HOME_URL
 Description: SoapySDR module for Mirics MSi2500/MSi001 receivers
- Lets SoapySDR applications (GQRX, SDR++, CubicSDR, GNU Radio) use MSi2500
+ Part of Waveglass Core. Lets SoapySDR applications (GQRX, SDR++, CubicSDR, GNU Radio) use MSi2500
  receivers through libmsi2500. The driver is compiled into the module. Install
  msi2500-sdr as well for the udev rule and kernel-driver blacklist.
 CTL

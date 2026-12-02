@@ -1,6 +1,6 @@
-# msi2500-sdr
+# Waveglass Core
 
-An independent userspace driver for USB software-defined radio receivers built on the Mirics **MSi2500** USB bridge and **MSi001** tuner (USB ID `1df7:2500`). That covers the original SDRplay RSP1 and the many "MSI.SDR" clones. It uses libusb, so on macOS it needs no kernel extension.
+**Waveglass Core** (`libmsi2500`, this repository) is the open-source driver behind [Waveglass](https://erikthiart.com/waveglass/). It is an independent userspace driver for USB software-defined radio receivers built on the Mirics **MSi2500** USB bridge and **MSi001** tuner (USB ID `1df7:2500`). That covers the original SDRplay RSP1 and the many "MSI.SDR" clones. It uses libusb, so on macOS it needs no kernel extension.
 
 **Status: 1.0.0, stable.** The API follows semantic versioning. Tested on real hardware on macOS and Linux with zero sample loss at every rate up to 12 MS/s, live FM stereo with RDS, and unplug and replug mid-stream. CI builds and tests on macOS (Apple Silicon and Intel) and Linux (x86_64 and arm64).
 
