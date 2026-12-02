@@ -138,6 +138,8 @@ station/tests/smoke.sh build/waveglass-station                                 #
 
 The dashboard has no password. Anyone on your network can open it, play the recordings and change the settings, so don't forward its port to the internet.
 
+The laws on listening to radio traffic, and on recording, keeping or sharing what you hear, differ from country to country. In many places broadcast, amateur and aircraft position signals are fine to receive, but other traffic may not be recorded, transcribed or passed on. Check your local rules before you turn on recordings, transcripts or alerts.
+
 ## How it shares the receiver
 
 There is one receiver, so the station takes turns:
