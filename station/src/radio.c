@@ -742,7 +742,8 @@ static void record_channel(double f, int mode, const char *band, float snr)
     unsigned frames = 0;
     float peak = -200;
     double last_on = now_s(), heard = 0;
-    int capped = 0;
+    int capped = 0, hiss = 0, run = 0;
+    double lvl = 0, ratio = 0, es = 0;
     while (running && !S.plan_changed) {
         if (!rx_read(iq, n, 1.0)) { if (!device_ok()) break; continue; }
         size_t na = msid_demod_process(d, iq, n, audio, 1200);
@@ -750,7 +751,27 @@ static void record_channel(double f, int mode, const char *band, float snr)
         double t = now_s();
         if (p > peak) peak = p;
         int on = p > peak - 12;                         /* the signal, not the noise left after it */
-        if (on) { last_on = t; heard += n / scan_rate; }
+        if (mode == M_NFM) {
+            /* FM noise squelch: with no carrier the demodulator puts out loud hiss
+               (about -13 dBFS here); a carrier quiets it, even with speech on it.
+               Audio comes in bursts, so the last verdict holds between them. */
+            if (na > 2) {
+                double e = 0, hf = 0;
+                for (size_t i = 0; i < na; i++) e += (double)audio[i] * audio[i];
+                for (size_t i = 2; i < na; i++) { double x = audio[i] - 2 * audio[i - 1] + audio[i - 2]; hf += x * x; }
+                e /= na;
+                es = es > 0 ? 0.75 * es + 0.25 * e : e;          /* about 80 ms smoothing */
+                lvl = 10 * log10(es + 1e-12); ratio = hf / (e * na + 1e-15);
+                /* measured on the MSi2500 at 7.2 MS/s: hiss -16 to -11 dBFS, speech and quiet
+                   carriers -19 and below */
+                hiss = lvl > -17;
+            }
+            if (hiss) on = 0;
+        }
+        if (getenv("WG_DEBUG")) logmsg("rec p %.1f peak %.1f lvl %.1f ratio %.3f hiss %d on %d", p, peak, lvl, ratio, hiss, on);
+        /* a call holds for a while; single frames between bursts of hiss don't count */
+        run = on ? run + 1 : 0;
+        if (run >= 5) { last_on = t; heard += (run == 5 ? 5 : 1) * n / scan_rate; }
         size_t k = 0;
         for (size_t i = 0; i + 2 < na; i += 3) {       /* 48 -> 16 kHz */
             float v = (audio[i] + audio[i + 1] + audio[i + 2]) / 3;
@@ -773,7 +794,10 @@ static void record_channel(double f, int mode, const char *band, float snr)
     if (heard >= 0.8) {
         clips_add(name, t0, frames / 16000.0, f, band, mode, snr);
         logbook_extend(f, t0, end);
-    } else unlink(path);
+    } else {
+        unlink(path);
+        cool(f, now_s() + 90);       /* only hiss: a data channel, or the call had ended */
+    }
     pthread_mutex_unlock(&S.lock);
     rxb->tune(hops[0].centre);
 }
@@ -787,7 +811,7 @@ static double pick_recording(int *mode, char band[12], float *snr)
     pthread_mutex_lock(&S.lock);
     for (int i = 0; i < S.nsig; i++) {
         signal_t *s = &S.sig[i];
-        if (!s->on_now || s->interference || s->bandwidth < 4000 || s->mode == M_WFM || !strcmp(s->band, "fm")) continue;
+        if (!s->on_now || s->interference || s->bandwidth < voice_min_bw() || s->mode == M_WFM || !strcmp(s->band, "fm")) continue;
         if (s->bandwidth >= 16000 && s->bandwidth <= 30000) continue;          /* digital */
         if (cooling(s->freq, now)) continue;
         channel_t *c = channel_find(s->freq);
