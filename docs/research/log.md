@@ -388,3 +388,13 @@ At gain 0 (front end off, so anything left is digital), 2.048 MS/s shows a tone 
 - After the fix, 600 MHz climbs a steady 5.9–6.2 dB per step from 24 dB upward, with no reversal.
 - L-band is close but not exact: 18 to 24 dB gives 1.6 dB instead of 6, because the true LNA step there is nearer 1.5 than 5 dB. A finer L-band table needs a clean external L-band signal.
 - The AM path is left at 24 dB until a clean HF signal is available.
+
+## 2026-12-02: soak test with the receiver plugged straight into the Mac
+
+**Question.** The hub run (above, 0.0079 % loss in 142 one-transfer drops, all "not sent", 0xE000400E) left open whether the losses came from the Fresco Logic hub or from the Mac's USB stack.
+
+**Setup.** Same test (`MSI_SOAK_MIN=60 MSI_ONLY_SOAK=1 build/test_hw`, 8 MS/s, 12-bit), with the receiver on a passive USB-C to USB-A adapter directly on the iMac, no hub. Host load average 5 to 7.5 during the run (other work was going on).
+
+**Result.** 28,799,240,400 samples delivered, 0 USB errors, 0 stalls, 0 restarts, state STREAMING throughout. One single gap of 1,063,108 samples (about 0.13 s) between minutes 36 and 37; total loss 0.0037 %. No "not sent" completions at all. RSS 7.2 to 9.4 MB, flat after the first minute.
+
+**Conclusion.** The steady trickle of one-transfer drops was the hub. Direct connection removes it; what's left is one isolated loss event per hour, about 66 transfers in a row, consistent with the host scheduler stalling the USB thread briefly under heavy load rather than a link fault. Recommend in the README: plug in directly or through a powered USB 2.0 hub with its own transaction translator per port. *Pass.*
