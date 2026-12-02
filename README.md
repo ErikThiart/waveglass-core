@@ -91,6 +91,10 @@ msi_stop_rx(dev);
 msi_close(dev);
 ```
 
+## Wavedesk Station: an always-on radio logger
+
+`station/` is a ready-made application for Linux: leave a computer running with the receiver plugged in, and it scans the bands around the clock, logs every transmission, learns when channels are busy, tells transmitters apart, reads FM station names and follows aircraft, all shown on a web dashboard you can open from your phone. `station/install.sh` sets it up; see [`station/README.md`](station/README.md).
+
 ## Use it from SDR++, GQRX, CubicSDR or GNU Radio
 
 The `soapy/` folder builds a [SoapySDR](https://github.com/pothosware/SoapySDR) module, so any SoapySDR application can use the receiver through this driver. The driver is compiled into the module, so nothing else needs installing.

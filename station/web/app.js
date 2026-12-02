@@ -1,0 +1,537 @@
+// Wavedesk Station dashboard. Plain JavaScript, no build step.
+'use strict';
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+const BAND_COLOR = {
+  fm: '#9E73FA', air: '#4FB3FA', marine: '#33CCDB', pmr: '#FA9E4D', vhfbiz: '#F57591', uhfbiz: '#F57591',
+  ham2m: '#6BDB7A', ham70: '#6BDB7A', hamhf: '#6BDB7A', sw: '#EDCC5C',
+};
+const ICONS = {
+  fm: '<path d="M4 9h16v10H4z M8 9l8-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="9" cy="14" r="2" fill="currentColor"/>',
+  air: '<path d="M12 3c.8 0 1.3.9 1.3 2v5l7 4v2l-7-2v4l2 1.5V21l-3.3-1-3.3 1v-1.5l2-1.5v-4l-7 2v-2l7-4V5c0-1.1.5-2 1.3-2z" fill="currentColor"/>',
+  marine: '<path d="M4 15l2 4h12l2-4H4zM7 15V9h10v6M12 9V4" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>',
+  pmr: '<rect x="8" y="7" width="8" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M10 7V3" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="15" r="1.5" fill="currentColor"/>',
+  biz: '<circle cx="8" cy="9" r="3" fill="currentColor"/><circle cx="16" cy="9" r="3" fill="currentColor"/><path d="M3 20c0-3 2-5 5-5s5 2 5 5M11 20c0-3 2-5 5-5s5 2 5 5" fill="none" stroke="currentColor" stroke-width="2"/>',
+  ham: '<path d="M12 21V11M8 21l4-10 4 10M5 8a9 9 0 0 1 14 0M8 10.5a5 5 0 0 1 8 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>',
+  sw: '<circle cx="12" cy="12" r="8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 12h16M12 4c3 3 3 13 0 16M12 4c-3 3-3 13 0 16" fill="none" stroke="currentColor" stroke-width="1.6"/>',
+};
+const iconKey = b => ({ vhfbiz: 'biz', uhfbiz: 'biz', ham2m: 'ham', ham70: 'ham', hamhf: 'ham' }[b] || b);
+const color = b => BAND_COLOR[b] || '#9aa';
+function icon(band) {
+  const c = color(band);
+  return `<span class="icon" style="background:${c}22;color:${c}"><svg viewBox="0 0 24 24">${ICONS[iconKey(band)] || ICONS.ham}</svg></span>`;
+}
+
+// ---- formatting ----
+const mhz = (f, d) => (f / 1e6).toFixed(d ?? (f % 100000 === 0 ? 1 : f % 1000 === 0 ? 3 : 4)) + ' MHz';
+function dur(s) {
+  s = Math.max(0, Math.round(s));
+  if (s < 60) return s + ' s';
+  if (s < 3600) return Math.floor(s / 60) + ' min' + (s % 60 && s < 600 ? ' ' + (s % 60) + ' s' : '');
+  if (s < 86400) { const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h + ' h' + (m ? ' ' + m + ' min' : ''); }
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600); return d + ' day' + (d > 1 ? 's' : '') + (h ? ' ' + h + ' h' : '');
+}
+function ago(t) {
+  const s = Date.now() / 1000 - t;
+  if (s < 10) return 'just now';
+  if (s < 60) return Math.round(s) + ' s ago';
+  if (s < 3600) return Math.round(s / 60) + ' min ago';
+  if (s < 86400) return Math.round(s / 3600) + ' h ago';
+  return Math.round(s / 86400) + ' days ago';
+}
+function clock(t) {
+  const d = new Date(t * 1000), now = new Date();
+  const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === now.toDateString()) return hm;
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === y.toDateString()) return 'Yesterday ' + hm;
+  return d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }) + ' ' + hm;
+}
+const n0 = v => Number(v || 0).toLocaleString();
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const DAYS_LONG = ['Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays', 'Sundays'];
+const hourName = h => { const a = h % 12 || 12; return a + (h < 12 ? ' am' : ' pm'); };
+function weekHourNow() { const d = new Date(); return ((d.getDay() + 6) % 7) * 24 + d.getHours(); }
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.hidden = false;
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, 2600);
+}
+
+// ---- data ----
+let live = null, hist = null, settings = null;
+let feedBand = '*', heatBand = '*';
+let tab = (location.hash || '#now').slice(1);
+
+async function get(url) {
+  const r = await fetch(url, { cache: 'no-store' });
+  if (!r.ok) throw new Error(r.status);
+  return r.json();
+}
+async function post(url, body) {
+  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Something went wrong.');
+  return j;
+}
+
+// ---- tabs ----
+function showTab(t) {
+  if (!$('#tab-' + t)) t = 'now';
+  tab = t;
+  $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
+  $$('.tab').forEach(s => s.classList.toggle('on', s.id === 'tab-' + t));
+  if (location.hash !== '#' + t) history.replaceState(null, '', '#' + t);
+  render();
+  if (t === 'aircraft') setTimeout(() => airMap && airMap.invalidateSize(), 50);
+}
+$('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); });
+document.addEventListener('click', e => { const g = e.target.closest('[data-goto]'); if (g) showTab(g.dataset.goto); });
+
+// ---- status ----
+const STATE = {
+  'starting': ['Starting', 'warn'],
+  'no-receiver': ['No receiver', 'warn'],
+  'scanning': ['Listening', 'live'],
+  'fm-names': ['Reading FM names', 'live'],
+  'aircraft': ['Watching aircraft', 'live'],
+  'error': ['Problem', 'err'],
+};
+function renderStatus() {
+  const pill = $('#state-pill');
+  if (!live) { pill.className = 'pill err'; $('#state-text').textContent = 'Station not reachable'; return; }
+  const [txt, cls] = STATE[live.activity] || ['…', ''];
+  pill.className = 'pill ' + cls;
+  $('#state-text').textContent = txt;
+  $('#place').textContent = live.place || 'Radio logger';
+  const nLive = live.onAir.filter(s => s.live).length;
+  document.title = (nLive ? `(${nLive}) ` : '') + 'Wavedesk Station';
+
+  const titles = {
+    'scanning': 'Scanning the airwaves',
+    'fm-names': 'Reading FM station names',
+    'aircraft': 'Listening for aircraft',
+    'no-receiver': 'Waiting for the receiver',
+    'starting': 'Starting up',
+    'error': 'Something is wrong',
+  };
+  $('#hero-title').textContent = titles[live.activity] || '';
+  let detail = live.detail;
+  if (live.activity === 'scanning')
+    detail = `Checking ${live.hopsPerSweep} slices of the radio spectrum over and over. Now at ${mhz(live.hop, 1)}.`;
+  $('#hero-detail').textContent = detail;
+  $('#h-sweep').textContent = live.sweepSeconds ? live.sweepSeconds.toFixed(1) : '–';
+  $('#h-scanned').textContent = live.scannedTotal ? dur(live.scannedTotal) : '–';
+  $('#h-up').textContent = dur(live.now - live.started);
+  $('#foot').textContent = `Wavedesk Station ${live.version} · receiver gain ${live.gain} dB · input ${live.level} dBFS · ${n0(live.sweepsTotal)} sweeps logged` +
+    (live.samplesLost ? ` · ${n0(live.samplesLost)} samples lost` : '');
+}
+
+function renderTiles() {
+  if (!hist) return;
+  const t = hist.totals;
+  const tiles = [
+    [n0(t.channels), 'channels found', 'busy'],
+    [n0(t.transmissions), 'transmissions logged', 'activity'],
+    [n0(t.regulars), 'regular transmitters', 'transmitters'],
+    [`${t.named}<small style="font-size:14px;color:var(--faint)"> / ${t.stations}</small>`, 'FM stations named', 'fm'],
+    [n0(t.aircraft), 'aircraft heard', 'aircraft'],
+  ];
+  $('#tiles').innerHTML = tiles.map(([v, l, g]) => `<button class="tile" data-goto="${g}"><span class="num">${v}</span><span class="lbl">${l}</span></button>`).join('');
+}
+
+function renderOnAir() {
+  const el = $('#onair');
+  if (!live) return;
+  if (!live.receiver) { el.innerHTML = `<div class="empty"><b>The receiver isn't connected</b>Plug it in and listening starts by itself.</div>`; return; }
+  if (live.activity === 'aircraft') { el.innerHTML = `<div class="empty"><b>Scanning resumes in a moment</b>The receiver is on 1090 MHz listening for aircraft.</div>`; return; }
+  const list = live.onAir.slice().sort((a, b) => (b.live - a.live) || (b.last - a.last));
+  if (!list.length) {
+    el.innerHTML = `<div class="empty"><b>Quiet right now</b>Anything that comes on air shows up here within a second or two, and stays for a minute.</div>`;
+    return;
+  }
+  el.innerHTML = list.map(s => `
+    <div class="row">${icon(s.band)}
+      <div class="main"><div class="t1">${s.live ? '<span class="live-dot"></span>' : ''}<span class="freq">${mhz(s.freq)}</span> · ${esc(s.bandName)}</div>
+      <div class="t2">${esc(s.mode)} · ${s.count > 1 ? `heard ${n0(s.count)} times` : 'new channel'} · ${esc(s.reason)}</div></div>
+      <div class="side">${s.live ? 'on air ' + dur(live.now - s.since) : ago(s.last)}<br>${s.snr} dB</div>
+    </div>`).join('');
+}
+
+function feedRows(items, limit) {
+  return items.slice(0, limit).map(x => `
+    <div class="row">${icon(x.band)}
+      <div class="main"><div class="t1"><span class="freq">${mhz(x.freq)}</span> · ${esc(x.bandName)}</div>
+      <div class="t2">${esc(x.mode)} · on air ${x.end - x.start < 1 ? 'briefly' : 'for ' + dur(x.end - x.start)}${x.count > 1 ? ` · ${n0(x.count)} calls on this channel` : ''}</div></div>
+      <div class="side">${clock(x.start)}<br>${ago(x.end)}</div>
+    </div>`).join('');
+}
+
+function renderLatest() {
+  if (!hist) return;
+  $('#latest').innerHTML = hist.feed.length ? feedRows(hist.feed, 6)
+    : `<div class="empty"><b>Nothing logged yet</b>Transmissions appear here as the scanner hears them. Busy channels can take a few minutes; quiet ones, hours.</div>`;
+}
+
+// ---- panoramas ----
+function renderPanos() {
+  if (!live) return;
+  const host = $('#panos');
+  const keys = live.panoramas.map(p => p.key).join();
+  if (host.dataset.keys !== keys) {
+    host.dataset.keys = keys;
+    host.innerHTML = live.panoramas.map(p => `
+      <div class="pano" data-key="${esc(p.key)}">
+        <div class="pano-head"><b style="color:${color(p.band)}">${esc(p.name)}</b><span>${mhz(p.lo, 1)} – ${mhz(p.hi, 1)}</span></div>
+        <canvas></canvas>
+      </div>`).join('') || `<div class="empty">No bands chosen. Pick some under Settings.</div>`;
+  }
+  for (const p of live.panoramas) {
+    const cv = host.querySelector(`.pano[data-key="${CSS.escape(p.key)}"] canvas`);
+    if (cv) drawPano(cv, p);
+  }
+}
+
+function drawPano(cv, p) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (!w) return;
+  if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const lv = p.levels, n = lv.length;
+  if (!n) return;
+  const lo = p.floor - 6, hi = p.floor + 40;
+  const y = v => h - Math.max(0, Math.min(1, (v - lo) / (hi - lo))) * (h - 4) - 1;
+  const c = color(p.band);
+  const grad = g.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, c + 'aa'); grad.addColorStop(1, c + '08');
+  g.beginPath(); g.moveTo(0, h);
+  for (let i = 0; i < n; i++) {
+    const v = lv[i] <= -139 ? lo : lv[i];
+    g.lineTo((i + .5) / n * w, y(v));
+  }
+  g.lineTo(w, h); g.closePath(); g.fillStyle = grad; g.fill();
+  g.beginPath();
+  for (let i = 0; i < n; i++) { const v = lv[i] <= -139 ? lo : lv[i]; const x = (i + .5) / n * w; i ? g.lineTo(x, y(v)) : g.moveTo(x, y(v)); }
+  g.strokeStyle = c; g.lineWidth = 1.2; g.stroke();
+  // live channels on this band
+  for (const s of live.onAir) {
+    if (!s.live || s.freq < p.lo || s.freq > p.hi) continue;
+    const x = (s.freq - p.lo) / (p.hi - p.lo) * w;
+    g.fillStyle = '#fff'; g.beginPath(); g.arc(x, 5, 2.5, 0, 7); g.fill();
+  }
+  // the scanner's position
+  if (live.activity === 'scanning' && live.hop > p.lo - 3e6 && live.hop < p.hi + 3e6) {
+    const span = 7.2e6 * 0.78 / 2;
+    const a = (live.hop - span - p.lo) / (p.hi - p.lo) * w, b = (live.hop + span - p.lo) / (p.hi - p.lo) * w;
+    g.fillStyle = 'rgba(255,255,255,.06)'; g.fillRect(a, 0, b - a, h);
+  }
+}
+
+// ---- activity ----
+function chips(el, current, bands, onPick) {
+  const present = ['*', ...bands];
+  el.innerHTML = present.map(b => {
+    const name = b === '*' ? 'All bands' : (settings?.bands.find(x => x.id === b)?.name || b);
+    return `<button class="chip ${b === current ? 'on' : ''}" data-b="${b}">${b !== '*' ? `<span style="color:${color(b)}">●</span> ` : ''}${esc(name)}</button>`;
+  }).join('');
+  el.onclick = e => { const c = e.target.closest('.chip'); if (c) onPick(c.dataset.b); };
+}
+
+function renderFeed() {
+  if (!hist) return;
+  const bands = [...new Set(hist.feed.map(x => x.band))];
+  chips($('#feed-filter'), feedBand, bands, b => { feedBand = b; renderFeed(); });
+  const items = hist.feed.filter(x => feedBand === '*' || x.band === feedBand);
+  $('#feed').innerHTML = items.length ? feedRows(items, 200)
+    : `<div class="empty"><b>Nothing logged yet</b>Leave the station running; the log fills as people talk.</div>`;
+}
+
+// ---- busy times ----
+function renderBusy() {
+  if (!hist) return;
+  const bands = Object.keys(hist.heatmap).filter(b => b !== '*' && b !== 'fm');
+  if (heatBand !== '*' && !hist.heatmap[heatBand]) heatBand = '*';
+  chips($('#heat-filter'), heatBand, bands, b => { heatBand = b; renderBusy(); });
+  const hm = hist.heatmap[heatBand];
+  const el = $('#heatmap');
+  if (!hm) { el.innerHTML = ''; $('#heat-summary').innerHTML = 'Nothing scanned yet.'; $('#heat-legend').innerHTML = ''; return; }
+  const vals = hm.busy;
+  const max = Math.max(0.05, ...vals.filter(v => v != null));
+  const nowH = weekHourNow();
+  let html = '<div></div>' + Array.from({ length: 24 }, (_, h) => `<div class="hd">${h}</div>`).join('');
+  for (let d = 0; d < 7; d++) {
+    html += `<div class="dl">${DAYS[d]}</div>`;
+    for (let h = 0; h < 24; h++) {
+      const i = d * 24 + h, v = vals[i];
+      const tip = `${DAYS[d]} ${String(h).padStart(2, '0')}:00 – ` + (v == null ? 'not listened yet' : Math.round(v * 100) + '% of the time busy');
+      const style = v == null ? '' : `background:rgba(46,212,191,${(0.08 + 0.92 * Math.sqrt(v / max)).toFixed(3)})`;
+      html += `<div class="c ${v == null ? 'na' : ''} ${i === nowH ? 'now' : ''}" style="${style}" title="${tip}"></div>`;
+    }
+  }
+  el.innerHTML = html;
+  $('#heat-legend').innerHTML = `<span>quiet</span><span class="ramp"></span><span>busiest (${Math.round(max * 100)}% of the time)</span>
+    <span style="margin-left:12px" class="na"></span><span>not listened to yet</span><span style="margin-left:12px">outlined: this hour</span>`;
+
+  // plain-language summary
+  const scanned = vals.filter(v => v != null).length;
+  const top = vals.map((v, i) => [v, i]).filter(x => x[0] > 0).sort((a, b) => b[0] - a[0]).slice(0, 3);
+  let s = `Listened to <b>${scanned} of the 168 hours</b> in a week so far (${dur(hm.observed)} in total). `;
+  if (top.length) s += 'Busiest: ' + top.map(([v, i]) => `<b>${DAYS_LONG[Math.floor(i / 24)]} around ${hourName(i % 24)}</b> (${Math.round(v * 100)}%)`).join(', ') + '.';
+  else s += 'No voice traffic heard yet.';
+  if (scanned < 168) s += ' The picture fills in as the station runs through the week.';
+  $('#heat-summary').innerHTML = s;
+
+  // channels
+  const chans = hist.channels.filter(c => heatBand === '*' || c.band === heatBand);
+  $('#channels').innerHTML = chans.length ? chans.slice(0, 60).map(c => {
+    const mx = Math.max(0.01, ...c.profile.filter(v => v != null));
+    const bars = c.profile.map((v, h) => v == null ? `<i class="na" title="${hourName(h)}: not listened"></i>`
+      : `<i style="height:${Math.max(4, v / mx * 100)}%" title="${hourName(h)}: ${Math.round(v * 1000) / 10}%"></i>`).join('');
+    return `<div class="row">${icon(c.band)}
+      <div class="main"><div class="t1"><span class="freq">${mhz(c.freq)}</span> · ${esc(c.bandName)}</div>
+      <div class="t2">${n0(c.count)} transmissions · ${dur(c.onAir)} on air · last ${ago(c.last)}${c.regulars ? ` · ${c.regulars} regular transmitter${c.regulars > 1 ? 's' : ''}` : ''}</div></div>
+      <div class="spark" title="by hour of the day, midnight to midnight">${bars}</div>
+    </div>`;
+  }).join('') : `<div class="empty"><b>No channels yet</b>Busy channels show up here after the scanner has heard them a few times.</div>`;
+}
+
+// ---- transmitters ----
+const KIND = { fixed: ['Fixed station', 'teal', 'Arrives at the same strength every time: a base station or repeater.'],
+               mobile: ['Mobile', 'amber', 'Strength changes from call to call: a handheld or vehicle radio.'],
+               unknown: ['Not sure yet', '', 'Needs a few more calls to tell.'] };
+function strengthWord(l) { return l >= 30 ? 'Very strong' : l >= 20 ? 'Strong' : l >= 12 ? 'Moderate' : 'Weak'; }
+
+function renderXmtrs() {
+  if (!hist) return;
+  const by = new Map();
+  for (const t of hist.transmitters) { if (!by.has(t.channel)) by.set(t.channel, []); by.get(t.channel).push(t); }
+  const chans = [...by.entries()].sort((a, b) => b[1].reduce((s, t) => s + t.transmissions, 0) - a[1].reduce((s, t) => s + t.transmissions, 0));
+  if (!chans.length) {
+    $('#xmtrs').innerHTML = `<div class="card"><div class="empty"><b>No regulars yet</b>A transmitter shows up here once it has been heard three times. On a busy channel that takes minutes; on a quiet one, a day or two.</div></div>`;
+    return;
+  }
+  $('#xmtrs').innerHTML = chans.slice(0, 40).map(([f, list]) => `
+    <div class="card xch">
+      <div class="card-head"><h2>${icon(list[0].band).replace('class="icon"', 'class="icon" style="display:inline-grid;vertical-align:middle;margin-right:8px;width:24px;height:24px"')}${mhz(f)} <span class="hint">· ${esc(list[0].bandName)}</span></h2>
+      <span class="hint">${list.length} transmitter${list.length > 1 ? 's' : ''} told apart</span></div>
+      <div class="xgrid">${list.sort((a, b) => a.tag.localeCompare(b.tag)).map(t => {
+        const k = KIND[t.kind] || KIND.unknown;
+        return `<div class="xcard">
+          <div class="xhead"><div class="xtag" style="color:${color(t.band)}">${esc(t.tag)}</div>
+            <div style="min-width:0"><div class="xname" data-id="${esc(t.id)}" title="Click to name it">${esc(t.name || 'Transmitter ' + t.tag)}</div>
+            <span class="badge ${k[1]}" title="${esc(k[2])}">${k[0]}</span></div></div>
+          <div class="xfacts">
+            <div><span>Calls</span>${n0(t.transmissions)}</div>
+            <div><span>On air</span>${dur(t.onAir)}</div>
+            <div><span>Strength here</span>${strengthWord(t.level)} (${Math.round(t.level)} dB ± ${t.levelSD.toFixed(1)})</div>
+            <div><span>Off frequency by</span>${t.offset > 0 ? '+' : ''}${Math.round(t.offset)} Hz</div>
+            <div><span>Heard on</span>${t.days} day${t.days > 1 ? 's' : ''}</div>
+            <div><span>Last heard</span>${ago(t.last)}</div>
+          </div>
+        </div>`; }).join('')}
+      </div>
+    </div>`).join('');
+}
+document.addEventListener('click', async e => {
+  const n = e.target.closest('.xname');
+  if (!n) return;
+  const name = prompt('Name this transmitter (leave empty to clear):', n.textContent.startsWith('Transmitter ') ? '' : n.textContent);
+  if (name === null) return;
+  try { await post('/api/transmitter', { id: n.dataset.id, name }); toast('Saved'); loadHistory(); } catch (err) { toast(err.message); }
+});
+
+// ---- FM ----
+function renderStations() {
+  if (!hist) return;
+  const list = hist.stations.slice().sort((a, b) => a.freq - b.freq);
+  if (!list.length) {
+    $('#stations').innerHTML = `<div class="card" style="grid-column:1/-1"><div class="empty"><b>No FM stations yet</b>${settings && !settings.bands.find(b => b.id === 'fm')?.enabled ? 'FM Radio is switched off under Settings.' : 'They appear after the first sweep of the FM band.'}</div></div>`;
+    return;
+  }
+  $('#stations').innerHTML = list.map(s => {
+    const bars = [6, 12, 20, 28].map((th, i) => `<i class="${s.snr >= th ? 'on' : ''}" style="height:${(i + 1) * 25}%"></i>`).join('');
+    const nm = s.name ? `<div class="sname">${esc(s.name)}</div>`
+      : `<div class="sname unknown">${s.tries ? (s.tries >= 3 ? 'Sends no name' : 'Name not read yet') : 'Reading name soon'}</div>`;
+    return `<div class="station">
+      <div style="display:flex;justify-content:space-between;align-items:center"><span class="sfreq freq">${mhz(s.freq, 1)}</span><span class="bars" title="signal ${s.snr} dB">${bars}</span></div>
+      ${nm}
+      <div class="stext">${esc(s.text) || (s.type ? '' : '&nbsp;')}${s.type ? `<div style="margin-top:4px"><span class="badge blue">${esc(s.type)}</span></div>` : ''}</div>
+      <div class="hint" style="margin-top:6px">last heard ${ago(s.last)}</div>
+    </div>`;
+  }).join('');
+}
+
+// ---- aircraft ----
+let airMap = null, airLayer = null, leafletLoading = false;
+function loadLeaflet(cb) {
+  if (window.L) return cb();
+  if (leafletLoading) return;
+  leafletLoading = true;
+  const css = document.createElement('link');
+  css.rel = 'stylesheet'; css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';
+  document.head.appendChild(css);
+  const s = document.createElement('script');
+  s.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';
+  s.onload = cb;
+  s.onerror = () => { $('#air-map-card').hidden = true; };
+  document.head.appendChild(s);
+}
+
+function renderAircraft() {
+  if (!live) return;
+  const a = live.aircraft;
+  const now = live.now;
+  let hint;
+  if (!a.minutes) hint = 'Aircraft listening is off (Settings).';
+  else if (a.active) hint = `Listening now, ${Math.max(0, Math.round(a.sessionEnd - now))} s left`;
+  else hint = `Listens ${a.minutes} minute${a.minutes > 1 ? 's' : ''} in every 10 · next in ${dur(Math.max(0, a.next - now))}`;
+  $('#air-hint').textContent = hint;
+  const list = a.list.slice().sort((x, y) => y.last - x.last);
+  if (!list.length) {
+    $('#air-now').innerHTML = `<div class="empty"><b>No aircraft in the last 20 minutes</b>Airliners broadcast their position on 1090 MHz. The small antenna hears them best near a window with a clear view of the sky, ideally outdoors and up high. ${n0(a.messages)} messages decoded since the station started.</div>`;
+  } else {
+    $('#air-now').innerHTML = `<div class="tablewrap"><table class="t"><thead><tr><th>Flight</th><th>Altitude</th><th>Speed</th><th>Heading</th><th>Climb</th><th>Heard</th></tr></thead><tbody>` +
+      list.map(p => `<tr><td><b>${esc(p.callsign || p.icao)}</b>${p.callsign ? ` <span class="hint">${p.icao}</span>` : ''}</td>
+        <td>${p.altitude != null ? n0(p.altitude) + ' ft' : '–'}</td><td>${p.speed != null ? p.speed + ' kn' : '–'}</td>
+        <td>${p.track != null ? p.track + '°' : '–'}</td>
+        <td>${p.vrate != null ? (p.vrate > 0 ? '↑ ' : p.vrate < 0 ? '↓ ' : '') + n0(Math.abs(p.vrate)) + ' ft/min' : '–'}</td>
+        <td>${ago(p.last)}</td></tr>`).join('') + `</tbody></table></div>`;
+  }
+  const pos = list.filter(p => p.lat != null);
+  $('#air-map-card').hidden = !pos.length;
+  if (pos.length && tab === 'aircraft') loadLeaflet(() => {
+    if (!airMap) {
+      airMap = L.map('air-map', { attributionControl: true, zoomControl: true });
+      L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+        attribution: '&copy; OpenStreetMap, &copy; CARTO', maxZoom: 12 }).addTo(airMap);
+      airLayer = L.layerGroup().addTo(airMap);
+      airMap.fitBounds(L.latLngBounds(pos.map(p => [p.lat, p.lon])).pad(0.5), { maxZoom: 9 });
+    }
+    airLayer.clearLayers();
+    for (const p of pos) {
+      if (p.trail && p.trail.length > 1) L.polyline(p.trail, { color: '#4FB3FA', weight: 2, opacity: .6 }).addTo(airLayer);
+      L.circleMarker([p.lat, p.lon], { radius: 6, color: '#4FB3FA', fillColor: '#4FB3FA', fillOpacity: .9 })
+        .bindTooltip(`${esc(p.callsign || p.icao)} · ${p.altitude != null ? n0(p.altitude) + ' ft' : ''}`, { permanent: true, direction: 'right', className: '' })
+        .addTo(airLayer);
+    }
+  });
+}
+
+function renderPlanes() {
+  if (!hist) return;
+  const list = hist.planes.slice().sort((a, b) => b.last - a.last);
+  $('#planes-hint').textContent = list.length ? `${n0(list.length)} different aircraft` : '';
+  $('#planes').innerHTML = list.length ? list.slice(0, 200).map(p => `
+    <div class="row">${icon('air')}
+      <div class="main"><div class="t1"><b>${esc(p.callsign || p.icao)}</b> <span class="hint">${p.icao}</span></div>
+      <div class="t2">${p.sightings > 1 ? `seen ${p.sightings} times` : 'seen once'} · ${n0(p.messages)} messages${p.maxAltitude ? ` · up to ${n0(p.maxAltitude)} ft` : ''}</div></div>
+      <div class="side">${clock(p.last)}<br>${ago(p.last)}</div>
+    </div>`).join('') : `<div class="empty">None yet.</div>`;
+}
+
+// ---- settings ----
+function renderSettings() {
+  if (!settings) return;
+  $('#band-toggles').innerHTML = settings.bands.map(b => `
+    <label class="toggle ${b.enabled ? 'on' : ''}">
+      ${icon(b.id)}
+      <span class="main"><b>${esc(b.name)}</b><small>${esc(b.subtitle)} · ${mhz(b.lo, 0).replace(' MHz', '')}–${mhz(b.hi, 0)}</small><small style="color:var(--faint);margin-top:4px">${esc(b.about)}</small></span>
+      <input type="checkbox" class="switch" data-band="${b.id}" ${b.enabled ? 'checked' : ''}>
+    </label>`).join('');
+  $('#s-air').value = String(settings.aircraftMinutes);
+  if (!$('#s-air').value) $('#s-air').value = '1';
+  $('#s-fm').checked = settings.fmNames;
+  $('#s-gain').value = settings.gain; $('#s-gain-v').textContent = settings.gain + ' dB';
+  $('#s-thr').value = settings.threshold; $('#s-thr-v').textContent = settings.threshold + ' dB';
+  $('#s-ppm').value = settings.ppm;
+  $('#s-place').value = settings.place;
+  $('#s-antenna').value = settings.antenna;
+  $('#s-grid').value = settings.grid;
+  $('#data-dir').textContent = `The history is kept in ${settings.dataDir} on the station's computer and saved every minute.`;
+}
+
+async function saveSettings(partial, quiet) {
+  try {
+    await post('/api/settings', partial);
+    settings = await get('/api/settings');
+    renderSettings();
+    if (!quiet) toast('Saved');
+    return true;
+  } catch (e) { toast(e.message); return false; }
+}
+
+$('#band-toggles').addEventListener('change', e => {
+  const cb = e.target.closest('input[data-band]');
+  if (!cb) return;
+  const scan = $$('#band-toggles input[data-band]').filter(x => x.checked).map(x => x.dataset.band);
+  if (!scan.length) { cb.checked = true; toast('Keep at least one band'); return; }
+  saveSettings({ scan });
+});
+$('#s-air').addEventListener('change', e => saveSettings({ aircraftMinutes: +e.target.value }));
+$('#s-fm').addEventListener('change', e => saveSettings({ fmNames: e.target.checked }));
+$('#s-gain').addEventListener('input', e => $('#s-gain-v').textContent = e.target.value + ' dB');
+$('#s-gain').addEventListener('change', e => saveSettings({ gain: +e.target.value }));
+$('#s-thr').addEventListener('input', e => $('#s-thr-v').textContent = e.target.value + ' dB');
+$('#s-thr').addEventListener('change', e => saveSettings({ threshold: +e.target.value }));
+$('#s-ppm').addEventListener('change', e => saveSettings({ ppm: +e.target.value }));
+$('#save').addEventListener('click', async () => {
+  const ok = await saveSettings({ place: $('#s-place').value.trim(), antenna: $('#s-antenna').value.trim(), grid: $('#s-grid').value.trim() }, true);
+  $('#save-msg').textContent = ok ? 'Saved.' : '';
+  if (ok) { setTimeout(() => $('#save-msg').textContent = '', 2500); poll(); }
+});
+function maidenhead(lat, lon) {
+  lon = Math.min(Math.max(lon + 180, 0), 359.999999); lat = Math.min(Math.max(lat + 90, 0), 179.999999);
+  return String.fromCharCode(65 + Math.floor(lon / 20)) + String.fromCharCode(65 + Math.floor(lat / 10)) +
+    Math.floor(lon % 20 / 2) + Math.floor(lat % 10);
+}
+$('#find-grid').addEventListener('click', () => {
+  if (!navigator.geolocation) return toast('This browser can’t share a location. Look up your grid square online.');
+  navigator.geolocation.getCurrentPosition(p => { $('#s-grid').value = maidenhead(p.coords.latitude, p.coords.longitude); toast('Found it. Press Save to keep it.'); },
+    () => toast('Location isn’t available here (browsers only allow it on this computer or over https).'), { timeout: 8000 });
+});
+
+// ---- loop ----
+function render() {
+  renderStatus();
+  if (tab === 'now') { renderTiles(); renderOnAir(); renderLatest(); renderPanos(); }
+  if (tab === 'activity') renderFeed();
+  if (tab === 'busy') renderBusy();
+  if (tab === 'transmitters') renderXmtrs();
+  if (tab === 'fm') renderStations();
+  if (tab === 'aircraft') { renderAircraft(); renderPlanes(); }
+  if (tab === 'settings') renderSettings();
+}
+
+async function poll() {
+  try { live = await get('/api/live'); } catch { live = null; }
+  renderStatus();
+  if (tab === 'now') { renderOnAir(); renderPanos(); }
+  if (tab === 'aircraft') renderAircraft();
+}
+async function loadHistory() {
+  try { hist = await get('/api/history'); } catch { return; }
+  if (tab !== 'settings') render();
+}
+
+// ?snap renders everything before the page's load event (for headless screenshots: firefox --screenshot)
+function loadNow() {
+  const sync = u => { const x = new XMLHttpRequest(); x.open('GET', u, false); x.send(); return JSON.parse(x.responseText); };
+  settings = sync('/api/settings'); live = sync('/api/live'); hist = sync('/api/history');
+  showTab(tab);
+}
+
+(async function start() {
+  if (location.search.includes('snap')) { try { loadNow(); } catch {} }
+  try { settings = await get('/api/settings'); } catch {}
+  await Promise.all([poll(), loadHistory()]);
+  showTab(tab);
+  setInterval(() => { if (!document.hidden) poll(); }, 1500);
+  setInterval(() => { if (!document.hidden) loadHistory(); }, 10000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { poll(); loadHistory(); } });
+  window.addEventListener('resize', () => renderPanos());
+})();

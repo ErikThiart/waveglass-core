@@ -1,0 +1,245 @@
+/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 Erik Thiart */
+/*
+ * Wavedesk Station: an always-on radio logger for Linux. It scans the bands
+ * with an msi2500 receiver, keeps a log of what it hears, learns when each
+ * channel is busy, tells transmitters apart, reads FM station names and
+ * follows aircraft, and shows all of it on a web dashboard.
+ *
+ * The activity history is stored in the same file format as the Wavedesk Mac
+ * app (activity.json), so it can be carried over, and it exports the Wavedesk
+ * Atlas spectrum summary (wavedesk.spectrum-summary/1) and dataset CSV.
+ */
+#ifndef STATION_H
+#define STATION_H
+
+#include <pthread.h>
+#include <stdint.h>
+
+#include "json.h"
+
+#define STATION_VERSION "0.1.0"
+#define WEEK_HOURS 168
+
+/* ---- bands (the same presets as the Mac app) ---- */
+
+typedef enum { M_WFM = 0, M_NFM, M_AM, M_USB, M_LSB, M_COUNT } dmode_t;
+
+typedef struct {
+    const char *id, *name, *subtitle, *about;
+    dmode_t     mode;
+    double      bandwidth, step;
+    int         nranges;
+    double      ranges[6][2];
+} band_t;
+
+extern const band_t BANDS[];
+extern const int    NBANDS;
+const band_t *band_by_id(const char *id);
+const band_t *band_for(double f);
+double        band_snap(const band_t *b, double f);
+const char   *mode_name(int m);          /* "NFM" */
+const char   *mode_friendly(int m);      /* "Voice FM" */
+int           mode_from_name(const char *s);
+
+/* ---- activity log (Mac app format) ---- */
+
+typedef struct { double start, end; } txn_t;
+
+typedef struct {
+    double  freq;
+    char    band[12];
+    int     mode;
+    double  onair[WEEK_HOURS];
+    txn_t  *tx; int ntx, captx;     /* last week, oldest first */
+    int     count;                  /* transmissions ever */
+    double  first, last;
+    int     alert;
+} channel_t;
+
+typedef struct {
+    char   band[12];               /* "*" = all bands together */
+    double observed[WEEK_HOURS];
+    double busy[WEEK_HOURS];
+} bandact_t;
+
+typedef struct {
+    double   freq;
+    float    snr;
+    double   last;
+    char     name[20];             /* RDS programme service name */
+    char     text[132];            /* RDS radio text */
+    int      pty;
+    int      pi;
+    double   named_at;             /* when the name was last read */
+    double   tried_at;             /* last time a read was attempted */
+    int      tries;
+} fmstation_t;
+
+typedef struct {
+    char    id[40];                /* UUID */
+    double  channel;
+    char    band[12];
+    int     mode;
+    char    tag[4];
+    char    name[64];
+    double  offset, offset_var, level, level_var, bandwidth;
+    int     samples;
+    double  onair[WEEK_HOURS];
+    int     transmissions;
+    double  longest;
+    double  first, last;
+    char    days[120][11];
+    int     ndays;
+} xmtr_t;
+
+typedef struct {
+    uint32_t icao;
+    char     callsign[12];
+    int      category;
+    int      altitude, has_alt;
+    double   speed, track; int has_vel;
+    int      vrate, has_vrate;
+    double   lat, lon; int has_pos;
+    double   lastpos;
+    double   trail[60][2]; int ntrail;
+    double   first, last;
+    int      messages;
+    float    level;
+    int      even_lat, even_lon, odd_lat, odd_lon;
+    double   even_at, odd_at;
+} aircraft_t;
+
+typedef struct {               /* every aircraft ever heard (kept across restarts) */
+    uint32_t icao;
+    char     callsign[12];
+    double   first, last;
+    int      sightings, messages;
+    int      max_alt;
+    int      had_pos;
+} plane_log_t;
+
+/* One signal the scanner is following (live). */
+typedef struct {
+    double freq;
+    char   band[12];
+    int    mode;
+    double bandwidth;
+    double first, last;
+    int    hits, sweeps_since;
+    float  peak, lastdb, snr;
+    uint8_t recent[60]; int nrecent;
+    int    interference;
+    int    votes[M_COUNT];
+    char   reason[96];
+    double confidence;
+    double offset;
+    float  ch_snr;
+    int    on_now;               /* seen in the last complete sweep */
+} signal_t;
+
+typedef struct {
+    char   key[16];             /* band id + "#" + range */
+    char   band[12];
+    double lo, hi, res;
+    int    n;
+    float *levels;
+    float  floor;
+    double updated;
+} panorama_t;
+
+/* Settings, changed from the dashboard. */
+typedef struct {
+    char   scan[16][12];        /* enabled band ids */
+    int    nscan;
+    int    gain;                /* scanner gain, dB */
+    float  threshold;           /* dB above the noise floor */
+    int    aircraft_minutes;    /* per 10 minutes: 0 = off */
+    int    fm_names;            /* read FM station names */
+    double ppm;
+    char   grid[8];             /* Maidenhead, for the Atlas summary */
+    char   antenna[64];
+    char   contributor[40];     /* random UUID */
+    char   place[64];           /* the receiver's nickname */
+} settings_t;
+
+typedef enum { ACT_STARTING = 0, ACT_NO_RECEIVER, ACT_SCANNING, ACT_FM_NAMES, ACT_AIRCRAFT, ACT_ERROR } activity_t;
+
+typedef struct {
+    pthread_mutex_t lock;
+    char         dir[1024];     /* data folder */
+    settings_t   set;
+
+    /* history */
+    channel_t   *ch; int nch, capch;
+    bandact_t    bands[24]; int nbands;
+    fmstation_t  st[128]; int nst;
+    xmtr_t      *tx; int ntx, captx;
+    plane_log_t *planes; int nplanes, capplanes;
+    double       last_scan;
+    double       started;
+    uint64_t     sweeps_total;
+    double       scanned_total;     /* seconds */
+    int          dirty;
+
+    /* live */
+    activity_t   activity;
+    char         detail[160];
+    char         error[160];
+    double       hop;
+    int          hops_per_sweep;
+    double       sweep_seconds;
+    uint64_t     sweeps;
+    signal_t    *sig; int nsig, capsig;
+    panorama_t   pano[48]; int npano;
+    aircraft_t   air[256]; int nair;
+    uint64_t     air_messages;
+    double       air_session_start, air_session_end, air_next;
+    int          receiver_present;
+    int          gain_now;
+    float        level_rms, level_peak;
+    double       next_fm, fm_now;
+    uint64_t     samples_lost;
+    int          plan_changed;
+} station_t;
+
+extern station_t S;
+
+/* logbook.c */
+void   week_hour_init(void);
+int    week_hour(double t);                     /* local time, Monday 00:00 = 0 */
+void   day_key(double t, char out[11]);         /* local yyyy-mm-dd */
+void   uuid_new(char out[40]);
+void   logbook_load(void);
+void   logbook_save(int force);
+typedef struct { double freq; char band[12]; int mode; float snr; double offset; float ch_snr; double bw; } heard_t;
+void   logbook_record_sweep(double now, double duration, const char (*bands)[12], int nbands,
+                            const heard_t *heard, int nheard, const double *noise, int nnoise,
+                            const double (*stations)[2], int nstations);
+void   logbook_station_name(double f, const char *name, const char *text, int pty, int pi);
+void   logbook_plane(const aircraft_t *a, int new_session);
+void   logbook_clear(void);
+void   settings_save(void);
+/* exports (caller holds the lock) */
+void   export_activity(sbuf *b);
+void   export_summary(sbuf *b);
+void   export_csv(sbuf *b);
+void   export_transmissions_csv(sbuf *b);
+void   export_aircraft_csv(sbuf *b);
+channel_t *channel_find(double f);
+double     band_profile(const char *band, int h);     /* busy fraction, -1 = not scanned */
+double     channel_profile(const channel_t *c, int h);
+
+/* radio.c */
+void  radio_start(void);
+void  radio_stop(void);
+void  radio_replan(void);
+
+/* web.c */
+int   web_serve(const char *addr, int port);   /* blocks */
+
+/* small helpers */
+double now_s(void);
+void   logmsg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+
+#endif

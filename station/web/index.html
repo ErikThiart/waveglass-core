@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#090C13">
+<title>Wavedesk Station</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <img src="/icon.svg" alt="" width="28" height="28">
+    <div>
+      <div class="brand-name">Wavedesk Station</div>
+      <div class="brand-sub" id="place">Radio logger</div>
+    </div>
+  </div>
+  <div class="pill" id="state-pill"><span class="dot"></span><span id="state-text">Connecting…</span></div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button data-tab="now" class="on">Now</button>
+  <button data-tab="activity">Activity</button>
+  <button data-tab="busy">Busy times</button>
+  <button data-tab="transmitters">Transmitters</button>
+  <button data-tab="fm">FM stations</button>
+  <button data-tab="aircraft">Aircraft</button>
+  <button data-tab="settings">Settings</button>
+</nav>
+
+<main>
+  <!-- NOW -->
+  <section id="tab-now" class="tab on">
+    <div class="card hero">
+      <div class="hero-main">
+        <div class="micro">What it's doing</div>
+        <div class="hero-title" id="hero-title">Connecting to the station…</div>
+        <div class="hero-detail" id="hero-detail"></div>
+      </div>
+      <div class="hero-stats">
+        <div><span class="num" id="h-sweep">–</span><span class="lbl">seconds per sweep</span></div>
+        <div><span class="num" id="h-scanned">–</span><span class="lbl">listened in total</span></div>
+        <div><span class="num" id="h-up">–</span><span class="lbl">running since restart</span></div>
+      </div>
+    </div>
+
+    <div class="tiles" id="tiles"></div>
+
+    <div class="grid2">
+      <div class="card">
+        <div class="card-head"><h2>On air right now</h2><span class="hint">voice channels heard in the last minute</span></div>
+        <div id="onair" class="list"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Latest activity</h2><button class="link" data-goto="activity">See all</button></div>
+        <div id="latest" class="list"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>The bands, live</h2><span class="hint">the strongest signal in each 5 kHz slice. Peaks are transmissions.</span></div>
+      <div id="panos"></div>
+    </div>
+  </section>
+
+  <!-- ACTIVITY -->
+  <section id="tab-activity" class="tab">
+    <div class="card">
+      <div class="card-head"><h2>Activity log</h2><span class="hint">every transmission in the last week, newest first</span></div>
+      <div class="chips" id="feed-filter"></div>
+      <div id="feed" class="list"></div>
+    </div>
+  </section>
+
+  <!-- BUSY TIMES -->
+  <section id="tab-busy" class="tab">
+    <div class="card">
+      <div class="card-head"><h2>When is it busy?</h2><span class="hint">share of the time something was on air, by day and hour</span></div>
+      <div class="chips" id="heat-filter"></div>
+      <div id="heat-summary" class="summary"></div>
+      <div id="heatmap" class="heatmap"></div>
+      <div class="legend" id="heat-legend"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Busiest channels</h2><span class="hint">the bars show which hours of the day each one is used</span></div>
+      <div id="channels" class="list"></div>
+    </div>
+  </section>
+
+  <!-- TRANSMITTERS -->
+  <section id="tab-transmitters" class="tab">
+    <div class="card explain">
+      <h2>Telling radios apart</h2>
+      <p>Every radio's crystal is a little off frequency, each by its own amount, and a radio on a hill arrives at about the same strength every time. Wavedesk Station uses those two clues to tell the regular transmitters on each channel apart, and gives them letters: A, B, C. Give one a name once you know who it is.</p>
+    </div>
+    <div id="xmtrs"></div>
+  </section>
+
+  <!-- FM -->
+  <section id="tab-fm" class="tab">
+    <div class="card explain">
+      <h2>FM stations</h2>
+      <p>Stations found by the scanner. Every few minutes the station tunes to them one at a time and reads the name and text they broadcast (RDS), so names fill in over the first hour.</p>
+    </div>
+    <div id="stations" class="stations"></div>
+  </section>
+
+  <!-- AIRCRAFT -->
+  <section id="tab-aircraft" class="tab">
+    <div class="card">
+      <div class="card-head"><h2>Aircraft</h2><span class="hint" id="air-hint"></span></div>
+      <div id="air-now"></div>
+    </div>
+    <div class="card" id="air-map-card" hidden>
+      <div class="card-head"><h2>Where they are</h2><span class="hint">from the positions the aircraft broadcast</span></div>
+      <div id="air-map"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Every aircraft heard</h2><span class="hint" id="planes-hint"></span></div>
+      <div id="planes" class="list"></div>
+    </div>
+  </section>
+
+  <!-- SETTINGS -->
+  <section id="tab-settings" class="tab">
+    <div class="card">
+      <div class="card-head"><h2>What to listen to</h2><span class="hint">changes apply within a second</span></div>
+      <div id="band-toggles" class="toggles"></div>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <div class="card-head"><h2>Extras</h2></div>
+        <label class="row-set">
+          <span><b>Aircraft</b><br><small>Time spent listening for aircraft position broadcasts on 1090 MHz. Scanning pauses meanwhile.</small></span>
+          <select id="s-air">
+            <option value="0">Off</option><option value="1">1 minute in 10</option><option value="2">2 minutes in 10</option>
+            <option value="3">3 minutes in 10</option><option value="5">Half the time</option>
+          </select>
+        </label>
+        <label class="row-set">
+          <span><b>FM station names</b><br><small>Briefly tune each FM station to read its name and song titles.</small></span>
+          <input type="checkbox" id="s-fm" class="switch">
+        </label>
+        <details class="adv">
+          <summary>Advanced</summary>
+          <label class="row-set">
+            <span><b>Scanner gain</b> <span id="s-gain-v"></span><br><small>Higher hears weaker signals; too high and strong ones overload the receiver. 60 suits the small antenna.</small></span>
+            <input type="range" id="s-gain" min="20" max="90" step="1">
+          </label>
+          <label class="row-set">
+            <span><b>Sensitivity</b> <span id="s-thr-v"></span><br><small>How far above the background noise a signal must be. Lower catches more, and more false alarms.</small></span>
+            <input type="range" id="s-thr" min="6" max="24" step="1">
+          </label>
+          <label class="row-set">
+            <span><b>Crystal correction (ppm)</b><br><small>Leave at 0 unless you have measured it.</small></span>
+            <input type="number" id="s-ppm" step="0.1" min="-200" max="200">
+          </label>
+        </details>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>About this station</h2></div>
+        <label class="row-set col">
+          <span><b>Name</b> <small>shown at the top, for example "Kitchen window"</small></span>
+          <input type="text" id="s-place" maxlength="60" placeholder="My radio">
+        </label>
+        <label class="row-set col">
+          <span><b>Antenna</b> <small>for the research data, for example "telescopic, indoors"</small></span>
+          <input type="text" id="s-antenna" maxlength="60" placeholder="telescopic, indoors">
+        </label>
+        <label class="row-set col">
+          <span><b>Grid square</b> <small>a rough area (about 100 × 200 km), needed only for the Atlas map</small></span>
+          <span class="inline"><input type="text" id="s-grid" maxlength="6" placeholder="KF15"><button class="btn ghost" id="find-grid" type="button">Find mine</button></span>
+        </label>
+        <div class="actions"><button class="btn" id="save">Save</button><span id="save-msg" class="hint"></span></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>Take the data with you</h2></div>
+      <div class="exports">
+        <a class="export" href="/export/activity.json" download>
+          <b>History for the Wavedesk Mac app</b>
+          <small>activity.json: channels, busy times, transmitters and FM names, in the Mac app's own format.</small>
+        </a>
+        <a class="export" href="/export/spectrum-summary.json" download>
+          <b>Spectrum summary for Wavedesk Atlas</b>
+          <small>The anonymous summary the community map and research dataset use. No times, recordings or names.</small>
+        </a>
+        <a class="export" href="/export/dataset.csv" download>
+          <b>Research dataset table</b>
+          <small>One row per channel per hour of the week, the Zenodo dataset's format.</small>
+        </a>
+        <a class="export" href="/export/transmissions.csv" download>
+          <b>Every transmission</b>
+          <small>Start, end and channel of each one in the last week, for a spreadsheet.</small>
+        </a>
+        <a class="export" href="/export/aircraft.csv" download>
+          <b>Aircraft log</b>
+          <small>Every aircraft heard, with first and last time and highest altitude.</small>
+        </a>
+      </div>
+      <p class="hint" id="data-dir"></p>
+    </div>
+  </section>
+</main>
+
+<footer class="foot"><span id="foot"></span></footer>
+<div id="toast" class="toast" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>
