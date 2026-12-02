@@ -227,6 +227,26 @@ int msi_core_reference_spurs(double center, double rate, double fref, double *ou
     return n;
 }
 
+int msi_core_agc_step(int gain, float rms, float peak, float target)
+{
+    int g = gain;
+    if (peak > -3.0f) {
+        g -= 6;
+    } else if (rms > target + 4.0f) {
+        int step = (int)((rms - target) / 2.0f + 0.5f);
+        g -= step < 1 ? 1 : step > 6 ? 6 : step;
+    } else if (rms < target - 4.0f) {
+        /* raise by half the shortfall (1..6 dB), but never push peaks past -6 dBFS */
+        int step = (int)((target - rms) / 2.0f + 0.5f);
+        step = step < 1 ? 1 : step > 6 ? 6 : step;
+        if (peak + (float)step > -6.0f) step = (int)(-6.0f - peak);
+        if (step > 0) g += step;
+    }
+    if (g < 0) g = 0;
+    if (g > 102) g = 102;
+    return g;
+}
+
 /* ------------------------------------------------------------------------- */
 /* Sample unpacking                                                           */
 

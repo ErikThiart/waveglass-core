@@ -188,6 +188,17 @@ MSI_API int          msi_set_gain_reduction(msi_dev *dev, int lna_on, int mixer_
 MSI_API int          msi_set_gain(msi_dev *dev, int gain_db);
 MSI_API int          msi_get_gain(msi_dev *dev);
 
+/**
+ * Automatic gain. While streaming, the library measures the level at the ADC
+ * and adjusts the total gain to keep the average near target_dbfs (default
+ * -30 dBFS) without clipping. msi_set_gain() or msi_set_gain_reduction()
+ * turn it off. msi_get_gain() reports the gain it chose.
+ */
+MSI_API int          msi_set_agc(msi_dev *dev, int enabled, double target_dbfs);
+MSI_API int          msi_get_agc(msi_dev *dev);
+/** Average and peak input level of the last measurement window, in dBFS. */
+MSI_API void         msi_get_level(msi_dev *dev, float *rms_dbfs, float *peak_dbfs);
+
 MSI_API int          msi_set_transfer(msi_dev *dev, msi_xfer_t mode);
 
 /**

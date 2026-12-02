@@ -367,8 +367,30 @@ static void test_spurs(void)
     CHECK(msi_core_reference_spurs(96e6, 1e6, fr, f, 8) == 1 && fabs(f[0] - 4 * fr) < 1e-6, "ppm-shifted spur");
 }
 
+static void test_agc(void)
+{
+    CHECK(msi_core_agc_step(60, -20, -1, -30) == 54, "clipping drops 6 dB");
+    CHECK(msi_core_agc_step(60, -22, -10, -30) == 56, "8 dB hot drops 4 dB");
+    CHECK(msi_core_agc_step(60, -10, -4, -30) == 54, "very hot drop capped at 6 dB");
+    CHECK(msi_core_agc_step(60, -45, -30, -30) == 66, "15 dB quiet raises 6 dB (capped)");
+    CHECK(msi_core_agc_step(60, -37, -30, -30) == 64, "7 dB quiet raises 4 dB");
+    CHECK(msi_core_agc_step(60, -45, -9, -30) == 63, "quiet but peaky: raise only to -6 dBFS peak");
+    CHECK(msi_core_agc_step(60, -45, -5, -30) == 60, "quiet, peaks already high: hold");
+    CHECK(msi_core_agc_step(60, -32, -15, -30) == 60, "inside dead band: hold");
+    CHECK(msi_core_agc_step(1, -10, -1, -30) == 0, "floor at 0 dB");
+    CHECK(msi_core_agc_step(102, -60, -40, -30) == 102, "ceiling at 102 dB");
+    /* converges from both sides with a simple linear plant: level = gain - 90 */
+    for (int start = 0; start <= 102; start += 51) {
+        int g = start;
+        for (int i = 0; i < 60; i++) { float lvl = (float)g - 90.0f; g = msi_core_agc_step(g, lvl, lvl + 10, -30); }
+        float lvl = (float)g - 90.0f;
+        CHECK(lvl > -34.5f && lvl < -25.5f, "AGC from %d settles to %.1f dBFS", start, lvl);
+    }
+}
+
 int main(void)
 {
+    test_agc();
     test_spurs();
     test_formats();
     test_adc();

@@ -73,6 +73,18 @@ void msi_core_gain_split(int gain_db, int *lna_gr, int *mixer_gr, int *bb_gr);
  */
 int msi_core_reference_spurs(double center, double rate, double fref, double *out, int max);
 
+/* ---- automatic gain ---------------------------------------------------- */
+/*
+ * One AGC decision, made every few hundred milliseconds from the signal level
+ * measured at the ADC. Returns the new total gain (0..102 dB). The rules:
+ *   - peak above -3 dBFS (about to clip): drop 6 dB at once
+ *   - average more than 4 dB above target: drop by half the excess (max 6 dB)
+ *   - average more than 4 dB below target: raise by half the shortfall
+ *     (max 6 dB), as far as the peaks allow without passing -6 dBFS
+ * The 8 dB dead band stops it hunting on normal programme level changes.
+ */
+int msi_core_agc_step(int gain, float rms_dbfs, float peak_dbfs, float target_dbfs);
+
 /* ---- stream -------------------------------------------------------------- */
 /*
  * Blocks that must arrive back to back before samples are delivered. The

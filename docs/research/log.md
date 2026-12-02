@@ -243,3 +243,24 @@ The crystal is **+1.35 ppm** with a repeatability of about ±0.3 ppm over 20 s. 
 - Formats whose packets vary in length from microframe to microframe drop more than ones that fill all three slots every microframe. The device appears to pad or vary its isochronous packet sizes, and the macOS host controller occasionally rejects a transfer when that happens.
 - `MSI_FMT_AUTO` already picks the deepest format for each rate and only uses 8-bit above 9.216 MS/s, where 8-bit packets are full again. Forcing 8-bit at lower rates is documented as not recommended.
 - The remaining background rate is about 0.3–2 drops per minute, independent of rate, and correlates with host load. *Next:* repeat with the receiver plugged straight into the iMac with no hub, to separate the Fresco hub's transaction translator from the host controller.
+
+
+## 2026-12-02: automatic gain
+
+**1. Level metering.** The USB thread now sums power and peak over each 250 ms of delivered samples. The first version reported −33 dBFS on a quiet band whatever the gain, with the peak only 4 dB above the average. That is the receiver's DC offset, a constant that does not scale with gain. With the mean of I and Q removed, the floor at gain 0 reads −49 dBFS, which is the ADC's own noise.
+
+**2. Control law** (`msi_core_agc_step`, unit tested against a linear plant from three starting gains). Drop 6 dB when the peak passes −3 dBFS. Otherwise move by half the error, at most 6 dB per step, outside an 8 dB dead band around the target. Raises stop short of pushing peaks past −6 dBFS.
+
+**3. On hardware**, target −30 dBFS, 2.048 MS/s, 0 samples lost in every run:
+
+| Frequency | Start gain | Settled gain | Settled average / peak | Time to settle |
+|---|---|---|---|---|
+| 94.5 MHz (FM station) | 102 | 67–68 | −27 / −14 dBFS | about 1.5 s |
+| 94.5 MHz | 0 | 64 | −32 / −12 dBFS | about 3 s |
+| 446.1 MHz (quiet PMR) | 102 | 87 | −27 / −11 dBFS | about 1 s |
+| 446.1 MHz | 0 | 81 | −33 / −16 dBFS | about 4 s |
+| 1090 MHz (ADS-B) | 30 | 78 | −32 / −13 dBFS | about 1.5 s |
+
+- Settled gains from above and below differ by up to 6 dB. That is the dead band doing its job, not an error.
+- From gain 0, the first few steps see no change in average level, because the ADC floor dominates until the tuner gain passes about 30 dB. The proportional raise gets through that stretch in about a second.
+- Even on a band with nothing transmitting, AGC finds a gain of 81–87 dB. The level there is the tuner's own noise, so it sets itself to "maximum useful sensitivity", which is the behaviour a beginner wants.

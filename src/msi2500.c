@@ -12,6 +12,7 @@
 #include "core.h"
 
 #include <libusb.h>
+#include <math.h>
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
@@ -96,6 +97,15 @@ struct msi_dev {
 
     /* watchdog */
     unsigned                 wd_timeout_ms, wd_max_restarts, wd_consecutive;
+
+    /* level metering and automatic gain (USB thread) */
+    double                   lvl_sumsq, lvl_sum_i, lvl_sum_q;
+    uint64_t                 lvl_count;
+    int                      lvl_peak;
+    uint64_t                 lvl_window_start;
+    _Atomic float            lvl_rms_db, lvl_peak_db;
+    atomic_int               agc_on;
+    double                   agc_target;
     int                      iso_packets, num_xfers;
     int                      rt_policy;
 
@@ -290,6 +300,21 @@ static void deliver(msi_dev *d, const uint8_t *buf, size_t len)
     d->st_startup = d->seq.startup_dropped;
 
     if (n) {
+        /* level metering for msi_get_level() and automatic gain */
+        const int16_t *v = d->out;
+        double ss = 0, si = 0, sq = 0;
+        int pk = d->lvl_peak;
+        for (size_t i = 0; i < 2 * n; i += 2) {
+            int a = v[i] < 0 ? -v[i] : v[i], b = v[i+1] < 0 ? -v[i+1] : v[i+1];
+            if (a > pk) pk = a;
+            if (b > pk) pk = b;
+            si += v[i]; sq += v[i+1];
+            ss += (double)v[i] * v[i] + (double)v[i+1] * v[i+1];
+        }
+        d->lvl_peak = pk;
+        d->lvl_sumsq += ss; d->lvl_sum_i += si; d->lvl_sum_q += sq;
+        d->lvl_count += 2 * n;
+
         d->st_samples += n;
         atomic_store(&d->last_data_ms, now_ms());
         atomic_store(&d->got_data, 1);
@@ -546,6 +571,32 @@ static void *usb_thread(void *arg)
             d->wd_consecutive = 0;
         }
 
+        /* every 250 ms: publish the level, and let the AGC act on it */
+        if (d->lvl_count && now_ms() - d->lvl_window_start >= 250) {
+            /* signal power with the receiver's DC offset removed: the offset
+               is constant whatever the gain and would otherwise pin the
+               measurement near -33 dBFS on quiet bands */
+            double nn = (double)d->lvl_count, mi = d->lvl_sum_i / (nn / 2), mq = d->lvl_sum_q / (nn / 2);
+            double pw = d->lvl_sumsq / nn - (mi * mi + mq * mq) / 2;
+            float rms = (float)(10.0 * log10((pw > 0 ? pw : 0) / (32768.0 * 32768.0) + 1e-20));
+            float peak = (float)(20.0 * log10(d->lvl_peak / 32768.0 + 1e-10));
+            atomic_store(&d->lvl_rms_db, rms);
+            atomic_store(&d->lvl_peak_db, peak);
+            d->lvl_sumsq = d->lvl_sum_i = d->lvl_sum_q = 0; d->lvl_count = 0; d->lvl_peak = 0;
+            d->lvl_window_start = now_ms();
+            if (atomic_load(&d->agc_on) && atomic_load(&d->state) == MSI_STATE_STREAMING) {
+                pthread_mutex_lock(&d->lock);
+                int cur = 102 - d->bb_gr - 19 * d->mixer_gr - 24 * d->lna_gr;
+                int next = msi_core_agc_step(cur, rms, peak, (float)d->agc_target);
+                if (next != cur) {
+                    msi_core_gain_split(next, &d->lna_gr, &d->mixer_gr, &d->bb_gr);
+                    apply_gain(d, msi_core_band_for(d->freq));
+                    dbg(d, 1, "agc: rms %.1f peak %.1f dBFS -> gain %d dB", rms, peak, next);
+                }
+                pthread_mutex_unlock(&d->lock);
+            }
+        }
+
         if (d->wd_timeout_ms && now_ms() - atomic_load(&d->last_data_ms) > d->wd_timeout_ms) {
             d->st_stalls++;
             if (d->wd_consecutive >= d->wd_max_restarts) {
@@ -768,6 +819,7 @@ int msi_set_gain(msi_dev *d, int gain)
 {
     int l, m, b;
     if (!d) return MSI_ERR_ARG;
+    atomic_store(&d->agc_on, 0);
     msi_core_gain_split(gain, &l, &m, &b);
     return msi_set_gain_reduction(d, l, m, b);
 }
@@ -784,6 +836,25 @@ int msi_get_reference_spurs(msi_dev *d, double *freqs, int max)
     int n = msi_core_reference_spurs(d->actual_freq, d->actual_rate, fref(d), freqs, max);
     pthread_mutex_unlock(&d->lock);
     return n;
+}
+
+int msi_set_agc(msi_dev *d, int enabled, double target)
+{
+    if (!d || !(target <= -6 && target >= -60)) return MSI_ERR_ARG;
+    pthread_mutex_lock(&d->lock);
+    d->agc_target = target;
+    pthread_mutex_unlock(&d->lock);
+    atomic_store(&d->agc_on, enabled ? 1 : 0);
+    return MSI_OK;
+}
+
+int msi_get_agc(msi_dev *d) { return d ? atomic_load(&d->agc_on) : 0; }
+
+void msi_get_level(msi_dev *d, float *rms, float *peak)
+{
+    if (!d) return;
+    if (rms) *rms = atomic_load(&d->lvl_rms_db);
+    if (peak) *peak = atomic_load(&d->lvl_peak_db);
 }
 
 int msi_set_transfer(msi_dev *d, msi_xfer_t mode)
@@ -922,6 +993,9 @@ static int open_common(msi_dev **out, unsigned index, const char *path, int atte
     d->freq      = 100000000ULL;
     d->xfer_mode = MSI_XFER_ISOC;
     d->wd_timeout_ms   = DEFAULT_WATCHDOG_MS;
+    d->agc_target      = -30.0;
+    atomic_store(&d->lvl_rms_db, -120.0f);
+    atomic_store(&d->lvl_peak_db, -120.0f);
     d->wd_max_restarts = DEFAULT_MAX_RESTARTS;
     msi_core_gain_split(50, &d->lna_gr, &d->mixer_gr, &d->bb_gr);
     refresh_derived(d);

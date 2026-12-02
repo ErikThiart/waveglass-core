@@ -2,6 +2,12 @@
 
 This project uses [semantic versioning](https://semver.org). The public API is the contents of `include/msi2500.h`.
 
+## Unreleased
+
+### Added
+- Automatic gain: `msi_set_agc`, `msi_get_agc`. The library measures the ADC level every 250 ms (DC offset removed) and steers the total gain to a target average without clipping.
+- `msi_get_level` reports the average and peak input level in dBFS, with or without AGC.
+
 ## 0.9.0 (2026-12-01)
 
 The first versioned release, and a release candidate for a stable 1.0 API.

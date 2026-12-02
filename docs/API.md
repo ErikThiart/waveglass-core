@@ -73,6 +73,23 @@ Opening checks that the device answers a control request. If the control endpoin
 
 The `msi_get_actual_*` getters return what the synthesizers really produce. Tuning resolution is below 1 Hz up to 960 MHz and about 4 Hz in L-band. Sample-rate resolution is below 1 Hz.
 
+## Automatic gain
+
+```c
+msi_set_agc(dev, 1, -30.0);       /* on, aiming for -30 dBFS average */
+float rms, peak;
+msi_get_level(dev, &rms, &peak);  /* last 250 ms window, dBFS */
+int g = msi_get_gain(dev);        /* the gain the AGC chose */
+```
+
+While streaming, the library measures the level at the ADC every 250 ms, with the receiver's DC offset removed, and adjusts the total gain:
+
+- peak above −3 dBFS: drop 6 dB at once
+- average more than 4 dB above target: drop by half the excess, at most 6 dB per step
+- average more than 4 dB below target: raise by half the shortfall, at most 6 dB, and never so far that peaks pass −6 dBFS
+
+The 8 dB dead band stops it chasing normal changes in programme level. Targets from −60 to −6 dBFS are accepted. On the unit tested it settles in about 1.5 s from full gain and about 3 s from zero gain. `msi_set_gain()` and `msi_set_gain_reduction()` switch it off. `msi_get_level()` works whether or not AGC is on, so an application can draw its own input meter.
+
 ## Calibration
 
 The 24 MHz crystal sets both tuning and sample rate, so one ppm figure corrects both. To measure it, record an FM stereo station and let `msi_fm` time the 19 kHz pilot, which every transmitter locks exactly:
