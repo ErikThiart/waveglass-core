@@ -84,8 +84,8 @@ jobs:
         run: |
           export SOAPY_SDR_PLUGIN_PATH=$PWD/build-soapy
           SoapySDRUtil --info | tee info.txt
-          grep -q "msi2500" info.txt
-          SoapySDRUtil --find="driver=msi2500"
+          SoapySDRUtil --find="driver=msi2500" || true   # no receiver on CI runners
+          SoapySDRUtil --info | grep -A2 "Available factories" | grep -q msi2500
 
   swiftpm:
     name: Swift package

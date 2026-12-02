@@ -13,9 +13,15 @@ set(DRIVER ${CMAKE_CURRENT_SOURCE_DIR}/..)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 11)
 
+# The driver as its own static library, so the module helper's C++ warning
+# flags don't reach the C sources.
+add_library(msi2500_static STATIC ${DRIVER}/src/core.c ${DRIVER}/src/msi2500.c)
+set_target_properties(msi2500_static PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(msi2500_static PUBLIC ${DRIVER}/include PRIVATE ${DRIVER}/src)
+target_link_libraries(msi2500_static PUBLIC PkgConfig::LIBUSB Threads::Threads m)
+
 SOAPY_SDR_MODULE_UTIL(
     TARGET msi2500Support
-    SOURCES SoapyMSi2500.cpp ${DRIVER}/src/core.c ${DRIVER}/src/msi2500.c
-    LIBRARIES PkgConfig::LIBUSB Threads::Threads m
+    SOURCES SoapyMSi2500.cpp
+    LIBRARIES msi2500_static
 )
-target_include_directories(msi2500Support PRIVATE ${DRIVER}/include ${DRIVER}/src)

@@ -67,6 +67,19 @@ msi_stop_rx(dev);
 msi_close(dev);
 ```
 
+## Use it from SDR++, GQRX, CubicSDR or GNU Radio
+
+The `soapy/` folder builds a [SoapySDR](https://github.com/pothosware/SoapySDR) module, so any SoapySDR application can use the receiver through this driver. The driver is compiled into the module, so nothing else needs installing.
+
+```bash
+cmake -S soapy -B build-soapy
+cmake --build build-soapy
+sudo cmake --install build-soapy
+SoapySDRUtil --find="driver=msi2500"
+```
+
+In the application, pick the device labelled "MSi2500 SDR". Automatic gain is the gain mode, and "DC offset correction" turns on the driver's DC and mirror-image correction. Avoid sample rates that are multiples of 2.048 MS/s, which carry a built-in tone pair; the module doesn't offer them in its list.
+
 ## Research
 
 Protocol notes, the lab notebook and sources are in [`docs/research/`](docs/research/). The driver is an independent implementation. Existing open-source drivers were read for hardware facts only, and no code was copied (see [`docs/research/sources.md`](docs/research/sources.md)).
