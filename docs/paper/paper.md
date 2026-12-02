@@ -1,6 +1,6 @@
 ---
 title: "Waveglass Core: an open, clean-room driver and signal-processing stack for the Mirics MSi2500/MSi001 USB receiver, with measurements of a low-cost unit"
-author: "Erik Thiart"
+author: "Erik Thiart (ORCID [0009-0008-3562-5795](https://orcid.org/0009-0008-3562-5795))"
 date: "2 December 2026"
 documentclass: article
 fontsize: 10pt
@@ -15,7 +15,7 @@ header-includes: |
   \renewcommand{\arraystretch}{1.15}
 keywords: [software-defined radio, SDR, Mirics MSi2500, MSi001, USB isochronous transfer, libusb, IQ imbalance correction, clock calibration, FM stereo pilot, tuner settling, RDS, ADS-B, transmitter fingerprinting, open-source driver, SoapySDR]
 abstract: |
-  The Mirics MSi2500 USB bridge and MSi001 tuner are found in the SDRplay RSP1 and in many low-cost clones, but outside Linux the only full-featured host software for them has been closed or GPL-licensed and largely undocumented in behaviour. This paper describes Waveglass Core (libmsi2500), a new driver for this chipset written from published protocol facts without copying source code, released under the MIT licence, and a portable C signal-processing library built on it. It reports two days of measurements on a single receiver (USB ID 1df7:2500) on macOS (Apple M1) and Linux (x86_64). The driver streams at every supported rate up to 12 MS/s with zero sample loss in the hardware test suite on both systems. A 60-minute soak at 8 MS/s through a USB 3.0 hub lost 0.0079 % of samples in 142 single-transfer drops, and the same test with the receiver plugged straight into the host saw one loss event. Measurements cover the receiver's own 24 MHz reference harmonics (30–80 dB above the noise floor), a tone pair at ±9/32 of the sample rate at multiples of 2.048 MS/s, an untunable range between about 250 and 420 MHz caused by the tuner's VCO range, per-band LNA gain steps (24, 7 and about 5 dB), IF filter widths within 10 % of nominal, and synthesizer settling times of 0.07–0.50 ms on average. The tuner's low-IF modes did not move any signal on this board, so DC offset and IQ imbalance are corrected in software instead; blind correction raised image rejection from about 42 dB to about 55 dB and lowered DC offset by about 30 dB. The FM stereo pilot gives a crystal calibration repeatable to about ±0.3 ppm. A settle hold based on the device's sample counter removed every stale sample across 1,185 retunes and raised scanner throughput by a factor of about 1.6 over a fixed 20 ms wait. The signal-processing chain was ported from Swift to C and matched the original with a correlation of 1.000000 and a relative error below 10^−6^. The paper also reports a licensed test with a handheld transmitter, a method for separating transmitters on one channel by carrier offset, and the design of an anonymous crowd-sourced spectrum-occupancy dataset. All results come from one unit and an indoor whip antenna, and the limits that follow from that are stated.
+  The Mirics MSi2500 USB bridge and MSi001 tuner are found in the SDRplay RSP1 and in many low-cost clones, but outside Linux the only full-featured host software for them has been closed or GPL-licensed and largely undocumented in behaviour. This paper describes Waveglass Core (libmsi2500), a new driver for this chipset written from published protocol facts without copying source code, released under the MIT licence, and a portable C signal-processing library built on it. It reports two days of measurements on a single clone receiver (USB ID 1df7:2500) on macOS (Apple M1) and Linux (x86_64). The driver streams at every supported rate up to 12 MS/s with zero sample loss in the hardware test suite on both systems. A 60-minute soak at 8 MS/s through a USB 3.0 hub lost 0.0079 % of samples in 142 single-transfer drops, and the same test with the receiver plugged straight into the host saw one loss event. Measurements cover the receiver's own 24 MHz reference harmonics (30–80 dB above the noise floor), a tone pair at ±9/32 of the sample rate at multiples of 2.048 MS/s, an untunable range between about 250 and 420 MHz caused by the tuner's VCO range, per-band LNA gain steps (24, 7 and about 5 dB), IF filter widths within 10 % of nominal, and synthesizer settling times of 0.07–0.50 ms on average. The tuner's low-IF modes did not move any signal on this board, so DC offset and IQ imbalance are corrected in software instead; blind correction raised image rejection from about 42 dB to about 55 dB and lowered DC offset by about 30 dB. The FM stereo pilot gives a crystal calibration repeatable to about ±0.3 ppm. A settle hold based on the device's sample counter removed every stale sample across 1,185 retunes and raised scanner throughput by a factor of about 1.6 over a fixed 20 ms wait. The signal-processing chain was ported from Swift to C and matched the original with a correlation of 1.000000 and a relative error below 10^−6^. The paper also reports a licensed test with a handheld transmitter, a method for separating transmitters on one channel by carrier offset, and the design of an anonymous crowd-sourced spectrum-occupancy dataset. All results come from one unit and an indoor whip antenna, and the limits that follow from that are stated.
 ---
 
 # 1. Introduction
@@ -53,7 +53,7 @@ Every number in this paper comes from the project's research log (`docs/research
 
 | Item | Value |
 |---|---|
-| Receiver | MSi2500 + MSi001, USB 1df7:2500, bcdDevice 0x0200, no string descriptors. Brand not confirmed (SDRplay RSP1 or a generic clone). |
+| Receiver | MSi2500 + MSi001, USB 1df7:2500, bcdDevice 0x0200, no string descriptors. An unbranded clone bought from Banggood, not a genuine SDRplay RSP1. |
 | Antenna | The supplied whip, indoors |
 | Host 1 | Apple iMac, Apple M1, macOS 27.2.1, libusb 1.0.29, Apple clang 21.0.0 |
 | Host 2 | x86_64 laptop (Intel Core i7, 8 threads), Linux |
@@ -384,7 +384,7 @@ The tabular form has one row per channel per UTC hour of the week: contributor, 
 
 # 7. Limitations
 
-- **One unit.** All measurements come from one receiver whose brand is not confirmed. Clones of this design vary, and spur levels, crystal error, filter shapes and LNA steps may differ on other units.
+- **One unit.** All measurements come from one receiver, an unbranded clone bought from Banggood. Clones of this design vary, and spur levels, crystal error, filter shapes and LNA steps may differ on other units.
 - **Antenna and environment.** Only the supplied whip was used, indoors. FM results were limited by signal strength. HF, L-band and ADS-B were not verified on real off-air signals, and the LNA steps for the AM path and L-band are approximate.
 - **No laboratory instruments.** There was no signal generator, spectrum analyser or power meter. Tests relied on the receiver's own harmonics, broadcast signals and one handheld transmitter. The 94.5 MHz image-rejection case and the idle current saving remain open for that reason.
 - **Two hosts.** macOS on Apple M1 and Linux on one x86_64 laptop. Windows is untested.
@@ -395,7 +395,7 @@ The tabular form has one row per channel per UTC hour of the week: contributor, 
 
 - Validate HF, L-band and ADS-B with an outdoor antenna, and refine the LNA tables for the AM path and L-band with clean external signals.
 - Repeat the image-rejection and filter measurements with a signal generator, and consider a multi-tap IQ correction for frequency-dependent imbalance.
-- Measure further units, including branded RSP1 hardware, to separate design properties from unit properties.
+- Measure further units, including a genuine SDRplay RSP1, to separate design properties from unit properties.
 - Measure the computer's radiated interference against distance, and the effect of shielding on the reference harmonics.
 - Validate transmitter fingerprinting against stations of known identity, for example a coast station against vessel traffic on the same marine channel.
 - Collect and publish occupancy data under the dataset design in section 6.5.

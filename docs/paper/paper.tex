@@ -66,7 +66,7 @@
 \urlstyle{same}
 \hypersetup{
   pdftitle={Waveglass Core: an open, clean-room driver and signal-processing stack for the Mirics MSi2500/MSi001 USB receiver, with measurements of a low-cost unit},
-  pdfauthor={Erik Thiart},
+  pdfauthor={Erik Thiart (ORCID 0009-0008-3562-5795)},
   pdfkeywords={software-defined radio, SDR, Mirics MSi2500, MSi001, USB
 isochronous transfer, libusb, IQ imbalance correction, clock
 calibration, FM stereo pilot, tuner settling, RDS, ADS-B, transmitter
@@ -81,7 +81,8 @@ fingerprinting, open-source driver, SoapySDR},
 \title{Waveglass Core: an open, clean-room driver and signal-processing
 stack for the Mirics MSi2500/MSi001 USB receiver, with measurements of a
 low-cost unit}
-\author{Erik Thiart}
+\author{Erik Thiart (ORCID
+\href{https://orcid.org/0009-0008-3562-5795}{0009-0008-3562-5795})}
 \date{2 December 2026}
 
 \begin{document}
@@ -94,16 +95,16 @@ largely undocumented in behaviour. This paper describes Waveglass Core
 (libmsi2500), a new driver for this chipset written from published
 protocol facts without copying source code, released under the MIT
 licence, and a portable C signal-processing library built on it. It
-reports two days of measurements on a single receiver (USB ID 1df7:2500)
-on macOS (Apple M1) and Linux (x86\_64). The driver streams at every
-supported rate up to 12 MS/s with zero sample loss in the hardware test
-suite on both systems. A 60-minute soak at 8 MS/s through a USB 3.0 hub
-lost 0.0079 \% of samples in 142 single-transfer drops, and the same
-test with the receiver plugged straight into the host saw one loss
-event. Measurements cover the receiver's own 24 MHz reference harmonics
-(30--80 dB above the noise floor), a tone pair at ±9/32 of the sample
-rate at multiples of 2.048 MS/s, an untunable range between about 250
-and 420 MHz caused by the tuner's VCO range, per-band LNA gain steps
+reports two days of measurements on a single clone receiver (USB ID
+1df7:2500) on macOS (Apple M1) and Linux (x86\_64). The driver streams
+at every supported rate up to 12 MS/s with zero sample loss in the
+hardware test suite on both systems. A 60-minute soak at 8 MS/s through
+a USB 3.0 hub lost 0.0079 \% of samples in 142 single-transfer drops,
+and the same test with the receiver plugged straight into the host saw
+one loss event. Measurements cover the receiver's own 24 MHz reference
+harmonics (30--80 dB above the noise floor), a tone pair at ±9/32 of the
+sample rate at multiples of 2.048 MS/s, an untunable range between about
+250 and 420 MHz caused by the tuner's VCO range, per-band LNA gain steps
 (24, 7 and about 5 dB), IF filter widths within 10 \% of nominal, and
 synthesizer settling times of 0.07--0.50 ms on average. The tuner's
 low-IF modes did not move any signal on this board, so DC offset and IQ
@@ -233,7 +234,8 @@ Value
 \bottomrule\noalign{}
 \endlastfoot
 Receiver & MSi2500 + MSi001, USB 1df7:2500, bcdDevice 0x0200, no string
-descriptors. Brand not confirmed (SDRplay RSP1 or a generic clone). \\
+descriptors. An unbranded clone bought from Banggood, not a genuine
+SDRplay RSP1. \\
 Antenna & The supplied whip, indoors \\
 Host 1 & Apple iMac, Apple M1, macOS 27.2.1, libusb 1.0.29, Apple clang
 21.0.0 \\
@@ -1294,9 +1296,10 @@ against it.
 \begin{itemize}
 \tightlist
 \item
-  \textbf{One unit.} All measurements come from one receiver whose brand
-  is not confirmed. Clones of this design vary, and spur levels, crystal
-  error, filter shapes and LNA steps may differ on other units.
+  \textbf{One unit.} All measurements come from one receiver, an
+  unbranded clone bought from Banggood. Clones of this design vary, and
+  spur levels, crystal error, filter shapes and LNA steps may differ on
+  other units.
 \item
   \textbf{Antenna and environment.} Only the supplied whip was used,
   indoors. FM results were limited by signal strength. HF, L-band and
@@ -1333,7 +1336,7 @@ against it.
   generator, and consider a multi-tap IQ correction for
   frequency-dependent imbalance.
 \item
-  Measure further units, including branded RSP1 hardware, to separate
+  Measure further units, including a genuine SDRplay RSP1, to separate
   design properties from unit properties.
 \item
   Measure the computer's radiated interference against distance, and the
