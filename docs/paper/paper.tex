@@ -116,9 +116,9 @@ removed every stale sample across 1,185 retunes and raised scanner
 throughput by a factor of about 1.6 over a fixed 20 ms wait. The
 signal-processing chain was ported from Swift to C and matched the
 original with a correlation of 1.000000 and a relative error below
-10\textsuperscript{−6}. The paper also reports a licensed test with a
-handheld transmitter, a method for separating transmitters on one
-channel by carrier offset, and the design of an anonymous crowd-sourced
+10\textsuperscript{−6}. The paper also reports a test with a handheld
+transmitter, a method for separating transmitters on one channel by
+carrier offset, and the design of an anonymous crowd-sourced
 spectrum-occupancy dataset. All results come from one unit and an indoor
 whip antenna, and the limits that follow from that are stated.
 \end{abstract}
@@ -300,7 +300,7 @@ Two signal sources were available without extra equipment: off-air
 broadcasts, and the receiver's own 24 MHz reference harmonics, which
 leak into its front end (section 4.3). The harmonics are exact, stable
 markers every 24 MHz and turned out to be the most useful test signal in
-this work. A licensed handheld transmitter was used once (section 6.4).
+this work. A handheld transceiver was used once (section 6.4).
 
 \hypertarget{driver-results}{%
 \section{4. Driver results}\label{driver-results}}
@@ -1223,22 +1223,21 @@ slots and a web dashboard. On the laptop it swept six bands (19 hops) in
 0.8 s with no lost samples, using about 60 \% of one core, and named
 five FM stations from RDS within ten minutes.
 
-\hypertarget{a-licensed-test-transmitter}{%
-\subsection{6.4 A licensed test
-transmitter}\label{a-licensed-test-transmitter}}
+\hypertarget{a-known-test-transmitter}{%
+\subsection{6.4 A known test
+transmitter}\label{a-known-test-transmitter}}
 
-A Baofeng UV-5R on low power (1 W), 2--3 m from the receiver, was keyed
-by the author on 446.108 and 137.222 MHz, frequencies the author is
-licensed to use. The test tool listened at 2.4 MS/s, 200 kHz above the
-channel, at fixed gain 20.
+A handheld UHF/VHF transceiver at 1 W, 2--3 m from the receiver, was
+keyed on one UHF and one VHF channel. The test tool listened at 2.4
+MS/s, 200 kHz above the channel, at fixed gain 20.
 
 \begin{itemize}
 \tightlist
 \item
   The detector found the carrier in every 100 ms block while keyed:
-  −2,024 ± 2 Hz from 446.108 MHz (SNR 52--54 dB, width 586 Hz
-  unmodulated) and −368 ± 3 Hz from 137.222 MHz, or −4.5 and −2.7 ppm.
-  The two disagree, so most of the error is the handheld's own.
+  −2,024 ± 2 Hz from the UHF channel (SNR 52--54 dB, width 586 Hz
+  unmodulated) and −368 ± 3 Hz from the VHF channel, or −4.5 and −2.7
+  ppm. The two disagree, so most of the error is the handheld's own.
 \item
   A squelch 10 dB above the −90 dBFS channel noise opened within one
   block of each key-up and closed within one block after.
@@ -1247,13 +1246,13 @@ channel, at fixed gain 20.
   −0.285 of full scale. This led to a 300 Hz fourth-order Butterworth
   high-pass in the narrow-FM chain, which also removes CTCSS tones.
 \item
-  At 446 MHz, gain requests from 18 to 60 dB raised the carrier 43.5 dB
-  for 42 dB requested, in steps of 5.2--7.2 dB; the two largest steps
-  fall where the mapping switches stages. Requests of 0--12 dB gave 17
-  dB, the lowest gain reachable in that band. At 137 MHz the response
-  did not follow the requested gain at all, because 1 W at 2 m overloads
-  the VHF front end; this is a limit of the setup, not a result about
-  the mapping.
+  On UHF, gain requests from 18 to 60 dB raised the carrier 43.5 dB for
+  42 dB requested, in steps of 5.2--7.2 dB; the two largest steps fall
+  where the mapping switches stages. Requests of 0--12 dB gave 17 dB,
+  the lowest gain reachable in that band. On VHF the response did not
+  follow the requested gain at all, because 1 W at 2 m overloads the VHF
+  front end; this is a limit of the setup, not a result about the
+  mapping.
 \end{itemize}
 
 \hypertarget{design-of-a-crowd-sourced-occupancy-dataset}{%

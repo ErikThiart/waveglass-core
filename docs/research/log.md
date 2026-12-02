@@ -514,15 +514,15 @@ Two Linux fixes came out of it: the hardware test read memory use only through M
 
 ## 2026-12-02 (night): a known transmitter, and an always-on logger
 
-**Test transmitter.** Erik keyed a Baofeng UV-5R on low power (1 W), 2–3 m from the receiver, on frequencies he is licensed for: 446.108 and 137.222 MHz. `tools/msi_txtest.c` listened at 2.4 MS/s, 200 kHz above the channel, fixed gain 20, AGC off, and moved on by itself as it heard each key-up.
+**Test transmitter.** A handheld UHF/VHF transceiver at 1 W, 2–3 m from the receiver, was keyed on one UHF and one VHF channel. `tools/msi_txtest.c` listened at 2.4 MS/s, 200 kHz above the channel, fixed gain 20, AGC off, and moved on by itself as it heard each key-up.
 
-- **Detection and frequency.** `msid_detect` found the carrier on every 100 ms block while keyed, at −2,024 Hz ± 2 Hz from 446.108 MHz (SNR 52–54 dB, measured width 586 Hz unmodulated), and at −368 Hz ± 3 Hz from 137.222 MHz. That is −4.5 ppm and −2.7 ppm. The two disagree, so most of it is the handheld's own error, not the receiver's (the FM pilot put the receiver at 1.8 ppm earlier tonight).
+- **Detection and frequency.** `msid_detect` found the carrier on every 100 ms block while keyed, at −2,024 Hz ± 2 Hz from the UHF channel (SNR 52–54 dB, measured width 586 Hz unmodulated), and at −368 Hz ± 3 Hz from the VHF channel. That is −4.5 ppm and −2.7 ppm. The two disagree, so most of it is the handheld's own error, not the receiver's (the FM pilot put the receiver at 1.8 ppm earlier tonight).
 - **Squelch.** The channel noise was −90 dBFS. With the squelch 10 dB above that, it opened on each key-up within one block and closed within one block after.
-- **Clipping.** At gain 20, the ADC peak during key-up was −44 to −53 dBFS at 446 MHz, far from clipping.
+- **Clipping.** At gain 20, the ADC peak during key-up was −44 to −53 dBFS on UHF, far from clipping.
 - **Audio.** The NFM output carries the carrier's offset as a constant DC level: −0.285 of full scale for the 2 kHz offset, the same with and without speech. Above it, an unmodulated key-up was clean (AC level −64 dBFS). Speech was weak in this recording (−52 to −65 dBFS AC), probably because of distance from the microphone, but by ear the counting is clear. Voice NFM normally gets a 300 Hz high-pass, which would remove the DC level and any CTCSS tone. `msid_demod` doesn't have one yet, and it should.
-- **Gain steps at 446 MHz** (steady carrier, total power per 100 ms, 6 dB steps): requests of 0–12 dB were reported and measured as 17 dB, the lowest gain the mapping reaches in this band. From 18 to 60 dB the carrier rose 43.5 dB for 42 requested. Steps were 5.2–7.2 dB, and the two largest (+7.2 dB at 18→24 and +7.0 dB at 42→48) are where the mapping switches front-end stages. The ADC reached −0.6 dBFS at 66 dB and was flat in clipping from 72 dB up.
-- **Gain steps at 137 MHz** didn't follow the requested gain at all: power went down and up again between 0 and 48 dB. One watt at 2 m in VHF is strong enough to overload the front end before the ADC. That is a test-setup limit, not a mapping result. It needs more distance or a dummy load.
-- **Scanner bursts** were not measured. The tool was still waiting for the second key-up at 137 MHz when the 1 s bursts were sent on 446 MHz. Wavedesk Station (below) logged real walkie-talkie and two-way traffic during the evening instead.
+- **Gain steps on UHF** (steady carrier, total power per 100 ms, 6 dB steps): requests of 0–12 dB were reported and measured as 17 dB, the lowest gain the mapping reaches in this band. From 18 to 60 dB the carrier rose 43.5 dB for 42 requested. Steps were 5.2–7.2 dB, and the two largest (+7.2 dB at 18→24 and +7.0 dB at 42→48) are where the mapping switches front-end stages. The ADC reached −0.6 dBFS at 66 dB and was flat in clipping from 72 dB up.
+- **Gain steps on VHF** didn't follow the requested gain at all: power went down and up again between 0 and 48 dB. One watt at 2 m in VHF is strong enough to overload the front end before the ADC. That is a test-setup limit, not a mapping result. It needs more distance or a dummy load.
+- **Scanner bursts** were not measured. The tool was still waiting for the second key-up on VHF when the 1 s bursts were sent on UHF. Wavedesk Station (below) logged real walkie-talkie and two-way traffic during the evening instead.
 
 **Wavedesk Station.** `station/` is an always-on logger for Linux on the DSP library: the Wavedesk scanner, activity log and transmitter fingerprints ported to C, RDS names, ADS-B in time slots, and a web dashboard. On the laptop (i7, 8 threads) it sweeps 6 bands (19 hops) in 0.8 s with no lost samples, using about 60% of one core. Within ten minutes it had named five FM stations from RDS (METRO, LOTUS, Bush89.5, R2000, Expectat…) and told apart 5 transmitters on one VHF channel by frequency offset (−3,156 to +2,496 Hz) and level.
 
@@ -538,7 +538,7 @@ The logger is now Waveglass Station. It records starred channels, transcribes th
 
 ADS-B at 2.4 MS/s works by resampling the |IQ| envelope to 6 MS/s for the decoder. All four simulated DF17 frames decoded, including a CPR position. How many a real dongle catches against real noise is still to be measured.
 
-**Transcripts.** whisper.cpp (built from source on the laptop in about a minute, base.en model) transcribed the Baofeng counting clip from last night as "1, 2, 3, 4, 5, 6, 7, 8, 9, 10." in 2.1 s on 4 threads. On non-speech it makes up sound labels ("(dramatic music)"), so those are stripped.
+**Transcripts.** whisper.cpp (built from source on the laptop in about a minute, base.en model) transcribed the handheld counting clip from last night as "1, 2, 3, 4, 5, 6, 7, 8, 9, 10." in 2.1 s on 4 threads. On non-speech it makes up sound labels ("(dramatic music)"), so those are stripped.
 
 **Tests.** `station/tests/smoke.sh` runs the program on the simulator and checks, in about two minutes:
 - that walkie-talkie, marine, aircraft (AM) and FM signals are logged;
