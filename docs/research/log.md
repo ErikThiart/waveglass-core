@@ -295,3 +295,26 @@ On hardware (6 MS/s, gain 50, 2 s captures), we measured the 96 MHz reference li
 - About 14 dB better where the measurement is clean.
 - The 94.5 MHz case is unclear. The "mirror" bin at 93.0 MHz drifts between runs (−57.5 to −60.5 dBFS raw), so a weak real signal there likely masks the image. It may also be frequency-dependent imbalance near the filter edge, which a single-tap correction cannot remove. *Next:* repeat with a signal generator, or at an LO where 2 × LO − 96 MHz is empty.
 - DC offset falls from about 0.008 of full scale to 0.0002 (about 30 dB).
+
+## 2026-12-02: automatic clock calibration in the app
+
+Wavedesk now times the 19 kHz stereo pilot while you listen to wide FM (same phase-slope method as `msi_fm`: 10 ms single-bin correlations at 240 kHz and a least-squares fit) and applies the result after 15 s.
+
+**1. Cross-check against `msi_fm`** (2.4 MS/s, station 300 kHz off the LO, 20 s):
+
+| Station | Correction applied | `msi_fm` residual | Wavedesk residual |
+|---|---|---|---|
+| 104.9 MHz | 0 | +1.05 ppm | not run |
+| 104.9 MHz | +1.35 | −0.36 ppm | −0.47 ppm |
+| 104.9 MHz | +0.88 (Wavedesk's result) | not run | +0.04 ppm |
+
+The two agree within the method's ±0.3 ppm. The crystal reads about +0.9 to +1.05 ppm today against +1.35 ppm from 104.6 MHz on 2026-12-01. That spread is about what crystal temperature and transmitter tolerance would give.
+
+**2. Not every pilot can be trusted.** 94.5 MHz has a strong pilot (24–26 dB above its neighbours), yet it reads +36 to +37 ppm with both tools, and its phase wanders 0.9–1.5 rad away from a straight line. 104.9 MHz stays within 0.07–0.09 rad. That transmitter's stereo encoder is not locked to an accurate reference.
+- *Safeguards in the app:*
+  - reject a fit whose rms phase residual exceeds 0.6 rad
+  - reject a pilot less than 15 dB above its neighbours
+  - a change over 3 ppm only applies once a second, different station agrees within 1 ppm
+  - changes under 0.3 ppm are ignored as noise
+- *Method note:* tuning the station onto the LO (`msi_fm -o 0`) gives nonsense (−132 ppm), because the carrier sits on the DC spike. Always offset the LO.
+- The driver only re-synthesises the sample clock at stream start, so the app calibrates once per listening run. Measuring again straight after a change would see the old error and over-correct.
