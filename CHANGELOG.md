@@ -2,6 +2,14 @@
 
 This project uses [semantic versioning](https://semver.org). The public API is the contents of `include/msi2500.h` and `include/msi2500_dsp.h`.
 
+## Unreleased
+
+### Fixed
+- Narrow FM audio now passes through a 300 Hz high-pass (4th-order Butterworth). Before, a transmitter off frequency left a constant level in the audio (a handheld 2 kHz off gave −0.29 of full scale), and CTCSS sub-tones came through. Found with a test transmitter; see `docs/research/log.md`.
+
+### Added
+- Wavedesk Station (`station/`), an always-on logger with a web dashboard, built on the library.
+
 ## 1.0.0 (2026-12-02)
 
 The first stable release. From here the API in `msi2500.h` and `msi2500_dsp.h` follows semantic versioning: no breaking changes before 2.0.

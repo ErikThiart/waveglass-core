@@ -153,8 +153,44 @@ static void test_demod_mode(const char *name, double rate, msid_mode_t mode, sig
     msid_demod_free(d);
 }
 
+/* A voice FM transmitter 2 kHz off frequency, with a 100 Hz CTCSS tone and a 1 kHz tone:
+   the audio keeps the 1 kHz tone and loses the DC level and the sub-tone. */
+static void test_nfm_highpass(void)
+{
+    const double rate = 2400000, off = -150000 + 2000;
+    const size_t n = 480000;                 /* 0.2 s */
+    float *iq = malloc(sizeof(float) * 2 * n), *audio = malloc(sizeof(float) * 20000);
+    double ph = 0;
+    for (size_t i = 0; i < n; i++) {
+        double t = i / rate;
+        double f = off + 2500 * sin(2 * M_PI * 1000 * t) + 500 * sin(2 * M_PI * 100 * t);
+        ph += 2 * M_PI * f / rate;
+        iq[2 * i] = (float)(0.3 * cos(ph)); iq[2 * i + 1] = (float)(0.3 * sin(ph));
+    }
+    msid_demod *d = msid_demod_new(rate);
+    msid_demod_set_mode(d, MSID_NFM, 0);
+    msid_demod_set_offset(d, -150000);
+    size_t got = 0;
+    for (int rep = 0; rep < 3; rep++) got = msid_demod_process(d, iq, n, audio, 20000);   /* settle */
+    double mean = 0, c1 = 0, s1 = 0, c100 = 0, s100 = 0;
+    for (size_t k = 0; k < got; k++) {
+        double t = k / 48000.0;
+        mean += audio[k];
+        c1 += audio[k] * cos(2 * M_PI * 1000 * t); s1 += audio[k] * sin(2 * M_PI * 1000 * t);
+        c100 += audio[k] * cos(2 * M_PI * 100 * t); s100 += audio[k] * sin(2 * M_PI * 100 * t);
+    }
+    mean /= (double)got;
+    double a1 = 2 * sqrt(c1 * c1 + s1 * s1) / (double)got, a100 = 2 * sqrt(c100 * c100 + s100 * s100) / (double)got;
+    CHECK(fabs(mean) < 0.005, "NFM: no DC from a 2 kHz frequency error (mean %.4f)", mean);
+    CHECK(a1 > 0.12, "NFM: 1 kHz voice tone kept (%.3f)", a1);
+    CHECK(a100 < a1 * 0.03, "NFM: 100 Hz CTCSS tone removed (%.4f vs %.3f)", a100, a1);
+    msid_demod_free(d);
+    free(iq); free(audio);
+}
+
 static void test_demod(void)
 {
+    test_nfm_highpass();
     CHECK(msid_demod_new(1000000) == NULL, "rate not a multiple of 480k refused");
     test_demod_mode("WFM", 2400000, MSID_WFM, SIG_FM, 300000, 50000, 1000);
     test_demod_mode("WFM 12M", 12000000, MSID_WFM, SIG_FM, -2100000, 50000, 1000);

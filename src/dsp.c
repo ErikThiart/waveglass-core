@@ -391,6 +391,7 @@ struct msid_demod {
     decim_t audio_lp;          /* WFM: 240 -> 48 kHz */
     float   deemph_a, deemph_y;
     float   dc_x1, dc_y1;      /* AM DC block */
+    float   hp[2][5], hp_s[2][4];  /* NFM voice high-pass: two biquads (b0 b1 b2 a1 a2), 300 Hz */
     float   agc_gain;
     float   prev_re, prev_im;
 
@@ -404,6 +405,38 @@ static const double bw_min[]     = { 120000,  5000,  3000, 1500, 1500 };
 static const double bw_max[]     = { 220000, 25000, 20000, 4000, 4000 };
 
 static void onepole_set(msid_demod *d, double tau) { d->deemph_a = (float)(1 - exp(-1 / (MSID_AUDIO_RATE * tau))); }
+
+/*
+ * Voice FM high-pass: 4th-order Butterworth at 300 Hz (two biquads, Q 0.541 and
+ * 1.307). It removes the DC level that a transmitter's frequency error leaves in
+ * the discriminator output, and the CTCSS/DCS sub-audible tones (67-250 Hz).
+ */
+static void voice_highpass_init(msid_demod *d)
+{
+    const double q[2] = { 0.5411961, 1.3065630 };
+    const double w = 2 * M_PI * 300 / MSID_AUDIO_RATE, c = cos(w), sn = sin(w);
+    for (int i = 0; i < 2; i++) {
+        double alpha = sn / (2 * q[i]), a0 = 1 + alpha;
+        d->hp[i][0] = (float)((1 + c) / 2 / a0);
+        d->hp[i][1] = (float)(-(1 + c) / a0);
+        d->hp[i][2] = d->hp[i][0];
+        d->hp[i][3] = (float)(-2 * c / a0);
+        d->hp[i][4] = (float)((1 - alpha) / a0);
+    }
+}
+
+static void voice_highpass(msid_demod *d, float *x, size_t n)
+{
+    for (int i = 0; i < 2; i++) {
+        const float b0 = d->hp[i][0], b1 = d->hp[i][1], b2 = d->hp[i][2], a1 = d->hp[i][3], a2 = d->hp[i][4];
+        float x1 = d->hp_s[i][0], x2 = d->hp_s[i][1], y1 = d->hp_s[i][2], y2 = d->hp_s[i][3];
+        for (size_t k = 0; k < n; k++) {
+            float y = b0 * x[k] + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+            x2 = x1; x1 = x[k]; y2 = y1; y1 = y; x[k] = y;
+        }
+        d->hp_s[i][0] = x1; d->hp_s[i][1] = x2; d->hp_s[i][2] = y1; d->hp_s[i][3] = y2;
+    }
+}
 
 static void rebuild(msid_demod *d)
 {
@@ -440,6 +473,7 @@ msid_demod *msid_demod_new(double input_rate)
     d->input_rate = input_rate; d->dec_a = dec; d->dc_on = 1;
     d->mode = MSID_WFM; d->bandwidth = bw_default[MSID_WFM]; d->deemph_tau = 50e-6;
     d->volume = 0.7f; d->squelch = -150; d->power = -120; d->open = 1; d->agc_gain = 1;
+    voice_highpass_init(d);
     d->prev_re = 1;
     int ok = decim_init(&d->a_re, 8 * dec + 1, 200000, input_rate, dec) && decim_init(&d->a_im, 8 * dec + 1, 200000, input_rate, dec)
           && decim_init(&d->b_re, 151, 90000, 480000, 2) && decim_init(&d->b_im, 151, 90000, 480000, 2)
@@ -466,6 +500,7 @@ void msid_demod_reset(msid_demod *d)
     decim_reset(&d->a_re); decim_reset(&d->a_im); decim_reset(&d->b_re); decim_reset(&d->b_im);
     decim_reset(&d->c_re); decim_reset(&d->c_im); decim_reset(&d->audio_lp);
     d->tune.phase = 0; d->prev_re = 1; d->prev_im = 0; d->deemph_y = 0; d->dc_x1 = d->dc_y1 = 0;
+    memset(d->hp_s, 0, sizeof d->hp_s);
 }
 
 void msid_demod_set_offset(msid_demod *d, double hz) { if (d) nco_set(&d->tune, hz, d->input_rate); }
@@ -583,6 +618,7 @@ size_t msid_demod_process(msid_demod *d, const float *iq, size_t n, float *audio
         d->power = mean_power_db(d->cr, d->ci, nout);
         discriminate(d, d->cr, d->ci, nout, (float)(MSID_AUDIO_RATE / (2 * M_PI * 5000)), out);   /* 5 kHz dev -> 1 */
         deemphasis(d, out, nout);
+        voice_highpass(d, out, nout);
         break;
     }
     case MSID_AM: {
