@@ -124,6 +124,10 @@ static void test_tuner(void)
         for (uint64_t f = 150000; f <= 2000000000ULL; f += 9973331ULL) {
             msi_tuner_regs_t t;
             int r = msi_core_tuner_regs(f, 0, 2048000, fr, &t);
+            if (f >= MSI_GAP_LO && f < MSI_GAP_HI) {
+                CHECK(r != MSI_OK, "tuner_regs(%llu) in the gap must fail", (unsigned long long)f);
+                continue;
+            }
             CHECK(r == MSI_OK, "tuner_regs(%llu) returned %d", (unsigned long long)f, r);
             if (r) continue;
             tested++;
@@ -150,7 +154,11 @@ static void test_tuner(void)
     CHECK(msi_core_band_for(50000000)->mode  == MSI_MODE_VHF, "50 MHz is VHF");
     CHECK(msi_core_band_for(107999999)->mode == MSI_MODE_VHF, "107.999999 MHz is VHF");
     CHECK(msi_core_band_for(108000000)->mode == MSI_MODE_B3,  "108 MHz is B3");
-    CHECK(msi_core_band_for(330000000)->mode == MSI_MODE_B45, "330 MHz is B4/5");
+    CHECK(msi_core_band_for(249999999)->mode == MSI_MODE_B3,  "249.999999 MHz is B3");
+    CHECK(msi_core_band_for(250000000) == NULL,               "250 MHz is in the tuning gap");
+    CHECK(msi_core_band_for(330000000) == NULL,               "330 MHz is in the tuning gap");
+    CHECK(msi_core_band_for(419999999) == NULL,               "419.999999 MHz is in the tuning gap");
+    CHECK(msi_core_band_for(420000000)->mode == MSI_MODE_B45, "420 MHz is B4/5");
     CHECK(msi_core_band_for(960000000)->mode == MSI_MODE_BL,  "960 MHz is L");
     CHECK(msi_core_band_for(2000000000ULL) != NULL,           "2 GHz supported");
     CHECK(msi_core_band_for(2000000001ULL) == NULL,           "above 2 GHz rejected");

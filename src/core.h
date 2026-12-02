@@ -21,6 +21,8 @@
 #define MSI_RATE_MAX      12096000U
 #define MSI_FREQ_MIN      100000ULL
 #define MSI_FREQ_MAX      2000000000ULL
+#define MSI_GAP_LO        250000000ULL   /* tuning gap: VCO range vs LO dividers */
+#define MSI_GAP_HI        420000000ULL
 #define MSI_STALE_SEQ     1000000U   /* first sample count after START is far below this */
 
 /* MSi001 band modes (tuner register 0, bits 4..8) */

@@ -63,7 +63,7 @@ Opening checks that the device answers a control request. If the control endpoin
 | `msi_set_sample_rate` | 1.3–12.096 MS/s | `MSI_ERR_BUSY` |
 | `msi_set_format` | `MSI_FMT_AUTO`, `14BIT`, `12BIT`, `10BIT`, `8BIT` | `MSI_ERR_BUSY` |
 | `msi_set_transfer` | `MSI_XFER_ISOC` (default), `MSI_XFER_BULK` (experimental, see below) | `MSI_ERR_BUSY` |
-| `msi_set_frequency` | 100 kHz–2 GHz | live |
+| `msi_set_frequency` | 100 kHz–2 GHz, except 250–420 MHz (`MSI_ERR_UNSUPPORTED`; check with `msi_frequency_supported`) | live |
 | `msi_set_bandwidth` | 0 (auto) or 200 kHz–8 MHz, rounded up to 200k / 300k / 600k / 1.536M / 5M / 6M / 7M / 8M | live |
 | `msi_set_gain` | 0–102 dB total | live |
 | `msi_set_gain_reduction` | LNA on/off (24 dB), mixer on/off (19 dB), baseband 0–59 dB | live |

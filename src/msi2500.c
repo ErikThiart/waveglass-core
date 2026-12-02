@@ -777,7 +777,8 @@ msi_format_t msi_get_format(msi_dev *d) { return d ? d->fmt : MSI_FMT_AUTO; }
 
 int msi_set_frequency(msi_dev *d, uint64_t f)
 {
-    if (!d || !msi_core_band_for(f)) return MSI_ERR_ARG;
+    if (!d || f < MSI_FREQ_MIN || f > MSI_FREQ_MAX) return MSI_ERR_ARG;
+    if (!msi_core_band_for(f)) return MSI_ERR_UNSUPPORTED;
     int r = MSI_OK;
     pthread_mutex_lock(&d->lock);
     uint64_t old = d->freq;
@@ -790,6 +791,7 @@ int msi_set_frequency(msi_dev *d, uint64_t f)
 }
 
 uint64_t msi_get_frequency(msi_dev *d) { return d ? d->freq : 0; }
+int      msi_frequency_supported(uint64_t f) { return msi_core_band_for(f) != NULL; }
 double   msi_get_actual_frequency(msi_dev *d) { return d ? d->actual_freq : 0; }
 
 int msi_set_ppm(msi_dev *d, double ppm)

@@ -4,7 +4,11 @@ This project uses [semantic versioning](https://semver.org). The public API is t
 
 ## Unreleased
 
+### Changed
+- `msi_set_frequency` returns `MSI_ERR_UNSUPPORTED` for 250–420 MHz, which the MSi001 cannot tune (VCO range against LO dividers, measured). Earlier versions accepted it and delivered noise.
+
 ### Added
+- `msi_frequency_supported`.
 - Automatic gain: `msi_set_agc`, `msi_get_agc`. The library measures the ADC level every 250 ms (DC offset removed) and steers the total gain to a target average without clipping.
 - DC and IQ-imbalance correction: `msi_set_iq_correction`. Learned blindly from the signal; mirror images measured 14 dB lower on hardware, DC offset about 30 dB lower.
 - `msi_rx -I` (IQ correction) and `-A` (automatic gain).

@@ -318,3 +318,20 @@ The two agree within the method's ±0.3 ppm. The crystal reads about +0.9 to +1.
   - changes under 0.3 ppm are ignored as noise
 - *Method note:* tuning the station onto the LO (`msi_fm -o 0`) gives nonsense (−132 ppm), because the carrier sits on the DC spike. Always offset the LO.
 - The driver only re-synthesises the sample clock at stream start, so the app calibrates once per listening run. Measuring again straight after a change would see the old error and over-correct.
+
+## 2026-12-02: coverage sweep, 24 MHz to 2 GHz, and the 250-420 MHz gap
+
+**1. Method.** The receiver leaks its own 24 MHz reference harmonics into its front end, which gives exact markers every 24 MHz. For each harmonic h up to 1992 MHz, tune the LO to h − 500 kHz (2.048 MS/s, gain 50, 0.5 s), then measure the strongest line within ±5 kHz of h and its offset from the expected frequency.
+
+**2. Result.** Every marker from 24 to 240 MHz and from 432 to 1992 MHz appears at exactly 0 Hz error (FFT bin 250 Hz) and 35–80 dB above the floor. Levels are −17 to −57 dBFS, and floors are −80 to −100 dBFS/bin. The floor is higher around 72–120 MHz, where the receiver's own harmonics and FM broadcast are strongest, and around 1.1–1.2 GHz.
+- Between 264 and 408 MHz no marker appears: the level equals the floor, and the "peak" lands kilohertz away from where it should be.
+
+**3. Cause: the VCO range.** We forced each band mode and LO divider in turn (temporary build) and confirmed real tuning with a move test: shifting the LO by Δ must move the marker by Δ.
+- **Lower limit:** with the L-band ÷2 path, markers at VCO 1536, 1584 and 1632 MHz fail, and 1680 and 1728 MHz lock.
+- **Upper limit:** with band 3 ÷16, VCO 3840 MHz locks and 4224 MHz fails. With VHF ÷32, 3840 MHz locks and 4608 MHz fails. With L-band ÷2, 3984 MHz locks.
+- The VCO therefore locks from about 1.66 GHz up to somewhere between 4.0 and 4.2 GHz. Band 3 (÷16) ends near 250 MHz and bands 4/5 (÷4) start near 420 MHz. No ÷8 path exists. Forcing B45 with "÷8" maths gave markers at 0 Hz error, but the move test showed the marker moving twice as far as the LO: the hardware was receiving 2 × f through ÷4, and the match was a coincidence of the harmonic grid.
+- This agrees with the MSi001's published band list, which skips this range.
+
+**4. Third-harmonic reception** (tuning the LO to f/3 so that the mixer's 3rd LO harmonic converts f): it works, and markers land at the predicted offset for two different LO offsets. But the markers are only 1–21 dB above a floor raised by everything at the fundamental (FM and airband at 96–136 MHz land on top), against 35–60 dB in normal bands. Too poor to offer users; not implemented.
+
+**5. Driver change.** `msi_set_frequency` now returns `MSI_ERR_UNSUPPORTED` for 250–420 MHz instead of silently delivering noise, and `msi_frequency_supported()` lets applications check. Wavedesk says so on screen and keeps its scanner out of the gap.

@@ -96,8 +96,8 @@ static const msi_band_t bands[] = {
     {   30000000ULL, MSI_MODE_AM,  16, 1, 0x00ff80 },
     {   50000000ULL, MSI_MODE_AM,  16, 1, 0x00f280 },
     {  108000000ULL, MSI_MODE_VHF, 32, 0, 0x00f380 },
-    {  250000000ULL, MSI_MODE_B3,  16, 0, 0x00fa80 },
-    {  330000000ULL, MSI_MODE_B3,  16, 0, 0x00f680 },
+    {  MSI_GAP_LO,   MSI_MODE_B3,  16, 0, 0x00fa80 },
+    /* MSI_GAP_LO..MSI_GAP_HI: unreachable, see msi_core_band_for() */
     {  960000000ULL, MSI_MODE_B45,  4, 0, 0x00f380 },
     { MSI_FREQ_MAX + 1, MSI_MODE_BL, 2, 0, 0x00fa80 },
 };
@@ -105,6 +105,14 @@ static const msi_band_t bands[] = {
 const msi_band_t *msi_core_band_for(uint64_t f)
 {
     if (f < MSI_FREQ_MIN || f > MSI_FREQ_MAX)
+        return NULL;
+    /*
+     * The tuner's VCO locks only from about 1.66 to 4.0 GHz, and its LO
+     * dividers are /16 (band 3) and /4 (bands 4/5), so 250-420 MHz cannot be
+     * reached: measured with the receiver's own 24 MHz harmonics, research
+     * log 2026-12-02. (Earlier versions accepted it and delivered noise.)
+     */
+    if (f >= MSI_GAP_LO && f < MSI_GAP_HI)
         return NULL;
     for (size_t i = 0; i < sizeof bands / sizeof bands[0]; i++)
         if (f < bands[i].upto)

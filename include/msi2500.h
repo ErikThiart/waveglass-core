@@ -165,7 +165,12 @@ MSI_API double       msi_get_actual_sample_rate(msi_dev *dev);               /**
 MSI_API int          msi_set_format(msi_dev *dev, msi_format_t fmt);
 MSI_API msi_format_t msi_get_format(msi_dev *dev);                           /**< resolved, never AUTO */
 
-MSI_API int          msi_set_frequency(msi_dev *dev, uint64_t freq_hz);     /**< 100 kHz - 2 GHz */
+/**
+ * 100 kHz - 2 GHz, except 250 - 420 MHz, which the MSi001 cannot tune
+ * (MSI_ERR_UNSUPPORTED). msi_frequency_supported() checks without a device.
+ */
+MSI_API int          msi_set_frequency(msi_dev *dev, uint64_t freq_hz);
+MSI_API int          msi_frequency_supported(uint64_t freq_hz);              /**< 1 if tunable, else 0 */
 MSI_API uint64_t     msi_get_frequency(msi_dev *dev);                        /**< as requested */
 MSI_API double       msi_get_actual_frequency(msi_dev *dev);                 /**< as synthesized */
 
