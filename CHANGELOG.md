@@ -7,6 +7,9 @@ This project uses [semantic versioning](https://semver.org). The public API is t
 ### Changed
 - `msi_set_frequency` returns `MSI_ERR_UNSUPPORTED` for 250–420 MHz, which the MSi001 cannot tune (VCO range against LO dividers, measured). Earlier versions accepted it and delivered noise.
 
+- `msi_get_reference_spurs` also lists the digital tone pair at ±9/32 × rate for sample rates that are multiples of 2.048 MS/s.
+- `msi_rx` defaults to 2.4 MS/s (2.048 MS/s carries that tone pair at −49 dBFS).
+
 ### Added
 - `msi_frequency_supported`.
 - Automatic gain: `msi_set_agc`, `msi_get_agc`. The library measures the ADC level every 250 ms (DC offset removed) and steers the total gain to a target average without clipping.

@@ -335,3 +335,31 @@ The two agree within the method's ±0.3 ppm. The crystal reads about +0.9 to +1.
 **4. Third-harmonic reception** (tuning the LO to f/3 so that the mixer's 3rd LO harmonic converts f): it works, and markers land at the predicted offset for two different LO offsets. But the markers are only 1–21 dB above a floor raised by everything at the fundamental (FM and airband at 96–136 MHz land on top), against 35–60 dB in normal bands. Too poor to offer users; not implemented.
 
 **5. Driver change.** `msi_set_frequency` now returns `MSI_ERR_UNSUPPORTED` for 250–420 MHz instead of silently delivering noise, and `msi_frequency_supported()` lets applications check. Wavedesk says so on screen and keeps its scanner out of the gap.
+
+**6. Below 30 MHz** (2.048 MS/s, gain 80, indoor whip about 16 cm, early afternoon). Centres were 1.1, 6.05, 7.3, 9.65, 11.85, 13.7, 15.4, 17.7, 21.6 and 27.1 MHz.
+- Tuning is right: the strongest lines are an interference comb landing exactly on 100 kHz multiples in every capture.
+- There are also clock-like lines at 14.336, 18.432 and 22.528 MHz, typical digital crystal frequencies from nearby equipment.
+- The floor is −62 to −72 dBFS/bin, so no broadcast station could be told apart from the comb.
+- *Conclusion:* the AM up-converter path works (the 24 and 48 MHz markers are also clean), but HF needs a long-wire antenna outdoors, away from the computer. This is a reception problem, not a driver one.
+
+**7. Above 1 GHz with real signals.**
+- *1090 MHz:* no aircraft transponder bursts were found in 5 s at gains 60, 80 and 95. That says nothing either way, given the indoor antenna and an unknown number of aircraft in range.
+- *1872 MHz:* a −19 dBFS line turned out to be 78 × 24 MHz, the receiver's own marker again. Its mirror sits about 25 dB down with IQ correction off.
+- The floor at 1815 and 1860 MHz is about 6 dB above 1830/1845 MHz, which may be LTE downlinks but is weak evidence.
+- Tuning up to 2 GHz stands on the marker sweep. A real-signal check needs an outdoor antenna, or a phone or signal generator nearby.
+
+## 2026-12-02: a built-in tone pair at sample rates that are multiples of 2.048 MS/s
+
+At gain 0 (front end off, so anything left is digital), 2.048 MS/s shows a tone pair at ±576 kHz, −49 dBFS, 54 dB above the floor. Fifteen rates were measured:
+
+| Rate (MS/s) | Strongest line at gain 0 |
+|---|---|
+| 2.048 | ±576 kHz, −48.9 dBFS |
+| 4.096 | ±1152 kHz, −70.5 dBFS |
+| 6.144 | ±1728 kHz, −70.3 dBFS |
+| 8.192 | ±2304 kHz, −79.0 dBFS |
+| 1.536, 1.92, 2.0, 2.2, 2.304, 2.4, 2.56, 2.88, 3.072, 4.8, 5.76, 6.0 | −86 to −91 dBFS (11–16 dB above floor) |
+
+- The tones are at exactly 9/32 × rate, and only at multiples of 2.048 MS/s (3.072 = 1.5 × 2.048 is clean). Level does not change with gain or tuned frequency, so they come from the ADC clock path, most likely a fractional-N idle tone in the MSi2500's synthesizer.
+- A first model (a beat between 12 × rate and 24 MHz) predicted the 2.048 line but failed at 1.9, 2.1, 2.2 and 3.2 MS/s, and was dropped.
+- *Mitigation:* `msi_get_reference_spurs()` now lists the pair for these rates. `msi_rx` defaults to 2.4 MS/s instead of 2.048. Wavedesk never uses these rates.

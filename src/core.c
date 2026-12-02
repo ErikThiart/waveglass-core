@@ -232,6 +232,19 @@ int msi_core_reference_spurs(double center, double rate, double fref, double *ou
         if (out && n < max) out[n] = (double)k * fref;
         n++;
     }
+    /*
+     * Sample rates that are multiples of 2.048 MS/s also carry a pair of
+     * digital tones at centre +/- 9/32 x rate (-49 dBFS at 2.048 MS/s even
+     * with the RF gain off; research log 2026-12-02). Other rates measured
+     * stay below -86 dBFS.
+     */
+    double m = rate / 2048000.0;
+    if (m > 0.5 && fabs(m - floor(m + 0.5)) < 1e-4) {
+        for (int sgn = -1; sgn <= 1; sgn += 2) {
+            if (out && n < max) out[n] = center + sgn * rate * 9.0 / 32.0;
+            n++;
+        }
+    }
     return n;
 }
 

@@ -366,11 +366,15 @@ static void test_sequence(void)
 static void test_spurs(void)
 {
     double f[8];
-    CHECK(msi_core_reference_spurs(95.8e6, 2.048e6, FREF, f, 8) == 1 && f[0] == 96e6, "96 MHz in 95.8 +/- 1.024");
-    CHECK(msi_core_reference_spurs(100e6, 2.048e6, FREF, f, 8) == 0, "none near 100 MHz");
+    CHECK(msi_core_reference_spurs(95.8e6, 2.048e6, FREF, f, 8) == 3 && f[0] == 96e6, "96 MHz in 95.8 +/- 1.024, plus the 2.048 MS/s pair");
+    CHECK(fabs(f[1] - (95.8e6 - 576e3)) < 1 && fabs(f[2] - (95.8e6 + 576e3)) < 1, "2.048 MS/s tones at +/-576 kHz");
+    CHECK(msi_core_reference_spurs(100e6, 2.4e6, FREF, f, 8) == 0, "none near 100 MHz at 2.4 MS/s");
+    CHECK(msi_core_reference_spurs(700.1e6, 8.192e6, FREF, f, 8) == 2 && fabs(f[1] - (700.1e6 + 2304e3)) < 1, "8.192 MS/s tones at +/-2304 kHz");
+    CHECK(msi_core_reference_spurs(100e6, 3.072e6, FREF, f, 8) == 0, "3.072 MS/s has no tone pair");
     CHECK(msi_core_reference_spurs(108e6, 60e6, FREF, f, 8) == 2 && f[0] == 96e6 && f[1] == 120e6, "78..138 MHz holds 96 and 120 (got %d)",
           msi_core_reference_spurs(108e6, 60e6, FREF, NULL, 0));
     CHECK(msi_core_reference_spurs(1e6, 2e6, FREF, f, 8) == 0, "no k=0 spur at DC");
+    CHECK(msi_core_reference_spurs(100e6, 2.048e6 * (1 + 1.35e-6), FREF, NULL, 0) == 2, "ppm-corrected 2.048 MS/s still flagged");
     double fr = FREF * (1 + 10e-6);
     CHECK(msi_core_reference_spurs(96e6, 1e6, fr, f, 8) == 1 && fabs(f[0] - 4 * fr) < 1e-6, "ppm-shifted spur");
 }

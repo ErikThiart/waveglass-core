@@ -53,7 +53,8 @@ static void usage(const char *p)
     fprintf(stderr,
         "usage: %s [options]\n"
         "  -f <Hz>      centre frequency (default 100e6)\n"
-        "  -s <Hz>      sample rate (default 2.048e6)\n"
+        "  -s <Hz>      sample rate (default 2.4e6; multiples of 2.048e6 carry a\n"
+        "               built-in tone pair at +/- 9/32 x rate)\n"
         "  -g <dB>      gain 0..102 (default 50)\n"
         "  -w <Hz>      IF bandwidth, 0 = auto (default 0)\n"
         "  -F <bits>    wire format 8|10|12|14, 0 = auto (default 0)\n"
@@ -71,7 +72,7 @@ static void usage(const char *p)
 
 int main(int argc, char **argv)
 {
-    double freq = 100e6, rate = 2.048e6, bw = 0, count = -1, ppm = 0;
+    double freq = 100e6, rate = 2.4e6, bw = 0, count = -1, ppm = 0;
     int gain = 50, bits = 0, bulk = 0, idx = 0, iqc = 0, agc = 0;
     const char *outpath = NULL, *path = NULL;
     int opt;

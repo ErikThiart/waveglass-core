@@ -69,7 +69,8 @@ void msi_core_gain_split(int gain_db, int *lna_gr, int *mixer_gr, int *bb_gr);
 
 /*
  * Harmonics of the 24 MHz reference that fall inside [center - rate/2,
- * center + rate/2]. The receiver leaks them into its own front end
+ * center + rate/2], then (for rates that are multiples of 2.048 MS/s) the
+ * pair of digital tones at center +/- 9/32 x rate. The receiver leaks them into its own front end
  * (docs/research/log.md); applications can notch them. Returns the count
  * found, filling up to max entries.
  */
