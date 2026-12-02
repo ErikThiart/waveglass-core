@@ -8,7 +8,7 @@
  *                 RDS name and radio text
  *   aircraft      a minute or so in every ten on 1090 MHz, for ADS-B
  *
- * The scanner is a port of the Wavedesk Mac app's Scanner (Sources/Engine/Scanner.swift),
+ * The scanner is a port of the Waveglass Mac app's Scanner (Sources/Engine/Scanner.swift),
  * on the driver's DSP library (msi2500_dsp.h).
  */
 #define _GNU_SOURCE
@@ -24,65 +24,24 @@
 
 #include "msi2500.h"
 #include "msi2500_dsp.h"
+#include "rx.h"
 
-#define SCAN_RATE      7200000.0
-#define FFT_SIZE       8192
-#define AVERAGES       16
 #define USABLE         0.78
+#define VOICE_MIN_BW   2500     /* Hz: narrower than this is a carrier, not a voice */
 #define ADSB_RATE      6000000.0
 #define ADSB_FREQ      1090000000.0
 #define FM_OFFSET      500000.0
 
 static pthread_t  thread;
 static volatile int running;
-static msi_dev   *dev;
+static const rx_backend *rxb;         /* the receiver in use */
+static int    rx_open_ok;
 
-/* ---- sample ring (USB thread writes, radio thread reads) ---- */
-
-#define RING_CAP (8u << 20)               /* int16 values: 4 M complex samples */
-static int16_t       *ring;
-static size_t         r_head, r_tail;     /* in int16 values, monotonically increasing */
-static pthread_mutex_t r_lock = PTHREAD_MUTEX_INITIALIZER;
-
-static void on_iq(const int16_t *iq, size_t n, void *ctx)
-{
-    (void)ctx;
-    size_t v = 2 * n;
-    pthread_mutex_lock(&r_lock);
-    if (v > RING_CAP) { iq += v - RING_CAP; v = RING_CAP; }
-    size_t pos = r_head % RING_CAP, first = v < RING_CAP - pos ? v : RING_CAP - pos;
-    memcpy(ring + pos, iq, first * sizeof *iq);
-    if (v > first) memcpy(ring, iq + first, (v - first) * sizeof *iq);
-    r_head += v;
-    if (r_head - r_tail > RING_CAP) r_tail = r_head - RING_CAP;   /* overrun: drop the oldest */
-    pthread_mutex_unlock(&r_lock);
-}
-
-static void ring_discard(void)
-{
-    pthread_mutex_lock(&r_lock);
-    r_tail = r_head;
-    pthread_mutex_unlock(&r_lock);
-}
-
-/* Read exactly n complex samples as float, waiting up to timeout_s. Returns 1 if read. */
-static int ring_read(float *out, size_t n, double timeout_s)
-{
-    double deadline = now_s() + timeout_s;
-    size_t v = 2 * n;
-    for (;;) {
-        pthread_mutex_lock(&r_lock);
-        if (r_head - r_tail >= v) {
-            for (size_t i = 0; i < v; i++) out[i] = (float)ring[(r_tail + i) % RING_CAP] * (1.0f / 32768.0f);
-            r_tail += v;
-            pthread_mutex_unlock(&r_lock);
-            return 1;
-        }
-        pthread_mutex_unlock(&r_lock);
-        if (!running || now_s() > deadline) return 0;
-        usleep(1000);
-    }
-}
+/* scanning parameters, from the receiver (and light mode) */
+static double scan_rate = 7200000;
+static int    fft_size = 8192, averages = 16;
+#define FFT_MAX 8192
+#define AVG_MAX 16
 
 static void set_status(activity_t a, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 static void set_status(activity_t a, const char *fmt, ...)
@@ -96,11 +55,7 @@ static void set_status(activity_t a, const char *fmt, ...)
     pthread_mutex_unlock(&S.lock);
 }
 
-static int device_ok(void)
-{
-    msi_state_t st = msi_get_state(dev);
-    return st == MSI_STATE_STREAMING || st == MSI_STATE_RECOVERING;
-}
+static int device_ok(void) { return rxb && rx_open_ok && rxb->ok(); }
 
 /* ---- scanner ---- */
 
@@ -113,7 +68,7 @@ static msid_spectrum *spec;
 
 static void build_plan(void)
 {
-    double usable = SCAN_RATE * USABLE;
+    double usable = scan_rate * USABLE;
     nhops = 0; nranges = 0;
     pthread_mutex_lock(&S.lock);
     for (int i = 0; i < S.npano; i++) free(S.pano[i].levels);
@@ -138,16 +93,20 @@ static void build_plan(void)
                 for (int k = 0; k < p->n; k++) p->levels[k] = -140;
                 p->floor = -100;
             }
-            double c = lo + usable / 2;
+            /* centre the hops on the range, with a channel of margin at each end, so the
+               first and last channels sit inside a window and not on its edge */
+            double margin = b->bandwidth > b->step ? b->bandwidth : b->step;
+            int k = (int)ceil((hi - lo + 2 * margin) / usable);
+            double c = (lo + hi) / 2 - (k - 1) * usable / 2;
             do {
                 double centre = c + b->step / 2;             /* keep DC between two channels */
-                if (msi_frequency_supported((uint64_t)centre) && nhops < 256) {
+                if (rxb->supported(centre) && nhops < 256) {
                     hops[nhops].centre = centre;
                     snprintf(hops[nhops].band, 12, "%s", b->id);
                     nhops++;
                 }
                 c += usable;
-            } while (c - usable / 2 < hi);
+            } while (--k > 0);
         }
     }
     /* sort by frequency: short retunes */
@@ -185,6 +144,9 @@ static signal_t *sig_add(void)
     memset(s, 0, sizeof *s);
     return s;
 }
+
+/* narrower than this is a carrier, not a voice: at least 2.5 kHz and 3.5 FFT bins */
+static double voice_min_bw(void) { double b = 3.5 * scan_rate / fft_size; return S.voice_min_bw = b > VOICE_MIN_BW ? b : VOICE_MIN_BW; }
 
 static double duty(const signal_t *s)
 {
@@ -255,16 +217,21 @@ static void vote(signal_t *s, guess_t g)
 /* Analyse one hop's spectrum; marks what it saw in `seen`. */
 static void analyse(const float *db, double centre, double *seen, int *nseen, int maxseen)
 {
-    const int n = FFT_SIZE;
-    double bin_hz = SCAN_RATE / n;
+    const int n = fft_size;
+    double bin_hz = scan_rate / n;
     int lo = (int)(n * (1 - USABLE) / 2), hi = n - lo;
     int dc_guard = (int)(20000 / bin_hz);
-    msid_detect_params_t params = { bin_hz, lo, hi, dc_guard, S.set.threshold, 64, 6 };
-    static float floor_db[FFT_SIZE];
+    /* noise floor per slice of the spectrum. At 7.2 MS/s, 64 slices (112 kHz; tested on
+       the air). At 2.4 MS/s that would be 37 kHz, which an FM station fills, raising its
+       own floor: there, slices of about 250 kHz */
+    int slices = scan_rate > 4e6 ? 64 : (int)(scan_rate / 250e3);
+    if (slices < 8) slices = 8;
+    msid_detect_params_t params = { bin_hz, lo, hi, dc_guard, S.set.threshold, slices, 6 };
+    static float floor_db[FFT_MAX];
     static msid_signal_t found[256];
     int count = msid_detect(db, n, &params, floor_db, found, 256);
 
-    float tmp[FFT_SIZE];
+    static float tmp[FFT_MAX];
     memcpy(tmp, floor_db + lo, sizeof(float) * (size_t)(hi - lo));
     int m = hi - lo;
     /* median floor (nth element by partial sort would do; n is small enough for qsort) */
@@ -280,7 +247,7 @@ static void analyse(const float *db, double centre, double *seen, int *nseen, in
     /* panorama: strongest level per 5 kHz cell, lightly smoothed with history */
     for (int pi = 0; pi < S.npano; pi++) {
         panorama_t *p = &S.pano[pi];
-        if (p->lo > centre + SCAN_RATE / 2 || p->hi < centre - SCAN_RATE / 2) continue;
+        if (p->lo > centre + scan_rate / 2 || p->hi < centre - scan_rate / 2) continue;
         int touched = 0;
         int c0 = -1; float best = -200;
         for (int k = lo; k < hi; k++) {
@@ -303,12 +270,27 @@ static void analyse(const float *db, double centre, double *seen, int *nseen, in
         int peak = sg->peak_bin, a = sg->lo_bin, b = sg->hi_bin;
         double f = centre + (peak - n / 2) * bin_hz;
         const band_t *band = NULL;
-        for (int r = 0; r < nranges; r++)
-            if (f >= ranges[r].lo && f <= ranges[r].hi) { band = band_by_id(ranges[r].band); break; }
+        /* range ends are channel centres: a voice peak on the first or last channel
+           can sit up to half a channel outside */
+        for (int r = 0; r < nranges && !band; r++) {
+            const band_t *rb = band_by_id(ranges[r].band);
+            double edge = rb ? rb->step / 2 : 0;
+            if (f >= ranges[r].lo - edge && f <= ranges[r].hi + edge) band = rb;
+        }
         if (!band) continue;
         /* snap the centre of the occupied band, not the peak: the peak wanders with the audio */
         double cf = b - a >= 4 ? centre + ((a + b) / 2.0 - n / 2) * bin_hz : f;
         double snapped = band_snap(band, cf);
+        /* AM's carrier towers over its voice sidebands, so its -10 dB width is the carrier's
+           alone: on AM bands measure at -20 dB, where the voice shows (a bare carrier is
+           still only about three bins wide there) */
+        double bw_hz = sg->bandwidth_hz;
+        if (band->mode == M_AM && sg->snr_db >= 26) {
+            int a2 = peak, b2 = peak, lim = (int)(6000 / bin_hz);
+            while (a2 > lo && peak - a2 < lim && db[a2 - 1] > sg->peak_db - 20) a2--;
+            while (b2 < hi - 1 && b2 - peak < lim && db[b2 + 1] > sg->peak_db - 20) b2++;
+            if ((b2 - a2 + 1) * bin_hz > bw_hz) bw_hz = (b2 - a2 + 1) * bin_hz;
+        }
         int narrow = sg->bandwidth_hz < 3 * bin_hz;
         guess_t g = classify(db, peak, a, b, bin_hz, sg->snr_db, band, snapped);
         double fine = centre + (sg->centre_bin - n / 2) * bin_hz;
@@ -319,13 +301,13 @@ static void analyse(const float *db, double centre, double *seen, int *nseen, in
             s->lastdb = sg->peak_db;
             if (sg->peak_db > s->peak) s->peak = sg->peak_db;
             s->snr = sg->snr_db;
-            s->bandwidth = 0.8 * s->bandwidth + 0.2 * sg->bandwidth_hz;
+            s->bandwidth = 0.8 * s->bandwidth + 0.2 * bw_hz;
         } else {
             s = sig_add();
             s->freq = snapped;
             snprintf(s->band, sizeof s->band, "%s", band->id);
             s->mode = g.mode;
-            s->bandwidth = sg->bandwidth_hz;
+            s->bandwidth = bw_hz;
             s->first = s->last = now;
             s->peak = s->lastdb = sg->peak_db;
             s->snr = sg->snr_db;
@@ -347,7 +329,7 @@ static void finish_sweep(const double *seen, int nseen, double started)
     char bands[16][12]; int nb = 0;
     int nh = 0, nn = 0, ns = 0;
     double now = now_s();
-    double bin_hz = SCAN_RATE / FFT_SIZE;
+    double bin_hz = scan_rate / fft_size;
 
     for (int i = 0; i < nhops; i++) {
         int dup = 0;
@@ -372,6 +354,10 @@ static void finish_sweep(const double *seen, int nseen, double started)
         int clock_grid = r < 3000 || r > 497000;
         if (narrow && ((s->nrecent >= 10 && duty(s) > 0.6) || (clock_grid && s->hits >= 3))) s->interference = 1;
     }
+    if (getenv("WG_DEBUG"))
+        for (int i = 0; i < S.nsig; i++)
+            if (S.sig[i].on_now) logmsg("sig %.4f %s %s bw %.0f snr %.0f hits %d int %d", S.sig[i].freq / 1e6, S.sig[i].band,
+                                        mode_name(S.sig[i].mode), S.sig[i].bandwidth, S.sig[i].snr, S.sig[i].hits, S.sig[i].interference);
     /* forget one-off blips after a while */
     int k = 0;
     for (int i = 0; i < S.nsig; i++)
@@ -381,7 +367,7 @@ static void finish_sweep(const double *seen, int nseen, double started)
     for (int i = 0; i < S.nsig; i++) {
         signal_t *s = &S.sig[i];
         if (s->interference || is_digital(s)) { if (nn < 512) noise[nn++] = s->freq; continue; }
-        if (s->on_now && s->bandwidth >= 4000 && s->mode != M_WFM && strcmp(s->band, "fm") && nh < 512) {
+        if (s->on_now && s->bandwidth >= voice_min_bw() && s->mode != M_WFM && strcmp(s->band, "fm") && nh < 512) {
             heard_t *h = &heard[nh++];
             h->freq = s->freq;
             snprintf(h->band, sizeof h->band, "%s", s->band);
@@ -398,25 +384,25 @@ static void finish_sweep(const double *seen, int nseen, double started)
 
 static void one_sweep(void)
 {
-    static float frames[AVERAGES * 2 * FFT_SIZE];
-    static float db[FFT_SIZE];
+    static float frames[AVG_MAX * 2 * FFT_MAX];
+    static float db[FFT_MAX];
     static double seen[1024];
     int nseen = 0;
     double started = now_s();
 
     for (int i = 0; i < nhops && running; i++) {
         if (S.plan_changed) return;
-        msi_set_frequency(dev, (uint64_t)hops[i].centre);
+        rxb->tune(hops[i].centre);
         pthread_mutex_lock(&S.lock);
         S.hop = hops[i].centre;
         pthread_mutex_unlock(&S.lock);
         /* with the settle hold on, everything after msi_set_frequency returns is good */
-        ring_discard();
+        rx_discard();
         int got = 0;
         double deadline = now_s() + 0.25;
-        while (got < AVERAGES && running) {
+        while (got < averages && running) {
             double left = deadline - now_s();
-            if (left <= 0 || !ring_read(frames + (size_t)got * 2 * FFT_SIZE, FFT_SIZE, left)) break;
+            if (left <= 0 || !rx_read(frames + (size_t)got * 2 * fft_size, fft_size, left)) break;
             got++;
         }
         if (!device_ok()) return;
@@ -451,10 +437,10 @@ static int fm_candidates(double now, double *out, int max)
 static void read_station(double f)
 {
     set_status(ACT_FM_NAMES, "Reading the name of the FM station on %.1f MHz", f / 1e6);
-    msi_set_frequency(dev, (uint64_t)(f - FM_OFFSET));
-    msi_set_agc(dev, 1, -30);
-    ring_discard();
-    msid_demod *d = msid_demod_new(SCAN_RATE);
+    rxb->tune((f - FM_OFFSET));
+    rxb->agc(1);
+    rx_discard();
+    msid_demod *d = msid_demod_new(scan_rate);
     msid_rds *r = msid_rds_new();
     msid_demod_set_mode(d, MSID_WFM, 0);
     msid_demod_set_offset(d, FM_OFFSET);
@@ -467,7 +453,7 @@ static void read_station(double f)
     msid_rds_info_t info;
     memset(&info, 0, sizeof info);
     while (running) {
-        if (!ring_read(iq, n, 1.0)) break;
+        if (!rx_read(iq, n, 1.0)) break;
         msid_demod_process(d, iq, n, audio, 600);
         size_t mn = 0;
         const float *mpx = msid_demod_mpx(d, &mn);
@@ -505,7 +491,7 @@ static void read_station(double f)
     free(iq);
     msid_rds_free(r);
     msid_demod_free(d);
-    msi_set_gain(dev, S.set.gain);                 /* back to the scanner's fixed gain */
+    rxb->gain(S.set.gain);                 /* back to the scanner's fixed gain */
 }
 
 /* ---- aircraft (ADS-B) ---- */
@@ -645,12 +631,8 @@ static void on_modes(const uint8_t msg[14], float level, void *ctx)
 
 static int restart_at(double rate)
 {
-    msi_stop_rx(dev);
-    msi_set_sample_rate(dev, (uint32_t)rate);
-    ring_discard();
-    int r = msi_start_rx(dev, on_iq, NULL);
-    if (r != MSI_OK) logmsg("restart at %.1f MS/s failed: %s", rate / 1e6, msi_strerror(r));
-    return r == MSI_OK;
+    if (rxb->start(rate) != 0) { logmsg("restart at %.2f MS/s failed", rate / 1e6); return 0; }
+    return 1;
 }
 
 static void aircraft_session(int minutes)
@@ -661,63 +643,223 @@ static void aircraft_session(int minutes)
     S.air_session_end = now + minutes * 60.0;
     pthread_mutex_unlock(&S.lock);
     set_status(ACT_AIRCRAFT, "Listening for aircraft on 1090 MHz");
-    msi_set_settle_hold(dev, 0, 0);
-    msi_set_frequency(dev, (uint64_t)ADSB_FREQ);
-    msi_set_gain(dev, 80);              /* replies are short bursts an average-level AGC can't follow */
-    if (!restart_at(ADSB_RATE)) return;
+    double rate = rxb->adsb_rate;
+    if (!restart_at(rate)) return;
+    rxb->tune(ADSB_FREQ);
+    rxb->gain(80);                         /* (station scale, 0-102) high and fixed: replies are short bursts an AGC can't follow */
+    rx_discard();
     msid_modes *m = msid_modes_new(on_modes, NULL);
-    const size_t n = 60000;
+    /* 10 ms blocks; receivers slower than 6 MS/s are resampled (linear, on |IQ|) */
+    const size_t n = (size_t)(rate / 100);
+    const double up = ADSB_RATE / rate;
     float *iq = malloc(sizeof(float) * 2 * n);
+    float *mag = malloc(sizeof(float) * (size_t)(n * up + 8));
+    float *in = malloc(sizeof(float) * (n + 1));
+    float prev = 0;
     while (running && now_s() < S.air_session_end && !S.plan_changed) {
-        if (!ring_read(iq, n, 1.0)) { if (!device_ok()) break; continue; }
-        msid_modes_process_iq(m, iq, n);
+        if (!rx_read(iq, n, 1.0)) { if (!device_ok()) break; continue; }
+        if (up == 1) msid_modes_process_iq(m, iq, n);
+        else {
+            in[0] = prev;
+            for (size_t i = 0; i < n; i++) in[i + 1] = sqrtf(iq[2 * i] * iq[2 * i] + iq[2 * i + 1] * iq[2 * i + 1]);
+            prev = in[n];
+            size_t no = (size_t)(n * up);
+            for (size_t k = 0; k < no; k++) {
+                double x = k / up;
+                size_t i = (size_t)x;
+                float fr = (float)(x - (double)i);
+                mag[k] = in[i] * (1 - fr) + in[i + 1] * fr;
+            }
+            msid_modes_process_mag(m, mag, no);
+        }
         int left = (int)(S.air_session_end - now_s());
         set_status(ACT_AIRCRAFT, "Listening for aircraft on 1090 MHz (%d s left)", left > 0 ? left : 0);
     }
-    free(iq);
+    free(iq); free(mag); free(in);
     msid_modes_free(m);
     pthread_mutex_lock(&S.lock);
     S.air_session_end = now_s();
     pthread_mutex_unlock(&S.lock);
     if (!device_ok()) return;
-    msi_set_gain(dev, S.set.gain);
-    msi_set_settle_hold(dev, 1, 0);
-    restart_at(SCAN_RATE);
+    rxb->gain(S.set.gain);
+    restart_at(scan_rate);
+}
+
+/* ---- recording a transmission ----
+ * The scanner stops on the channel, demodulates it and writes a 16 kHz WAV until
+ * it has been quiet for 2 s (60 s at most), then carries on scanning. */
+
+static double cooldown_f[64], cooldown_until[64];
+
+static int cooling(double f, double now)
+{
+    for (int i = 0; i < 64; i++) if (cooldown_f[i] == f && now < cooldown_until[i]) return 1;
+    return 0;
+}
+
+static void cool(double f, double until)
+{
+    int k = 0;
+    for (int i = 0; i < 64; i++) if (cooldown_until[i] < cooldown_until[k]) k = i;
+    cooldown_f[k] = f; cooldown_until[k] = until;
+}
+
+static void wav_header(FILE *f, unsigned frames, unsigned rate)
+{
+    unsigned d = frames * 2, riff = 36 + d, fmt = 16, br = rate * 2;
+    unsigned short pcm = 1, ch = 1, ba = 2, bits = 16;
+    fseek(f, 0, SEEK_SET);
+    fwrite("RIFF", 1, 4, f); fwrite(&riff, 4, 1, f); fwrite("WAVEfmt ", 1, 8, f);
+    fwrite(&fmt, 4, 1, f); fwrite(&pcm, 2, 1, f); fwrite(&ch, 2, 1, f); fwrite(&rate, 4, 1, f);
+    fwrite(&br, 4, 1, f); fwrite(&ba, 2, 1, f); fwrite(&bits, 2, 1, f);
+    fwrite("data", 1, 4, f); fwrite(&d, 4, 1, f);
+    fseek(f, 0, SEEK_END);
+}
+
+static void record_channel(double f, int mode, const char *band, float snr)
+{
+    const double off = 250000;
+    char path[1400], name[128];
+    double t0 = now_s();
+    if (clips_new_path(t0, f, path, sizeof path, name, sizeof name) != 0) return;
+    FILE *wf = fopen(path, "wb");
+    if (!wf) return;
+    wav_header(wf, 0, 16000);
+
+    const band_t *b = band_by_id(band);
+    set_status(ACT_RECORDING, "Recording %.4f MHz (%s)", f / 1e6, b ? b->name : band);
+    pthread_mutex_lock(&S.lock); S.rec_freq = f; S.rec_start = t0; pthread_mutex_unlock(&S.lock);
+    rxb->tune(f + off);
+    rx_discard();
+    msid_demod *d = msid_demod_new(scan_rate);
+    static const msid_mode_t MAP[] = { MSID_WFM, MSID_NFM, MSID_AM, MSID_USB, MSID_LSB };
+    msid_demod_set_mode(d, MAP[mode >= 0 && mode < M_COUNT ? mode : M_NFM], 0);
+    msid_demod_set_offset(d, -off);
+    msid_demod_set_volume(d, 0.9f);
+    const size_t n = (size_t)(scan_rate / 50);          /* 20 ms */
+    float *iq = malloc(sizeof(float) * 2 * n), audio[1200];
+    int16_t pcm[400];
+    unsigned frames = 0;
+    float peak = -200;
+    double last_on = now_s(), heard = 0;
+    int capped = 0;
+    while (running && !S.plan_changed) {
+        if (!rx_read(iq, n, 1.0)) { if (!device_ok()) break; continue; }
+        size_t na = msid_demod_process(d, iq, n, audio, 1200);
+        float p = msid_demod_channel_power(d);
+        double t = now_s();
+        if (p > peak) peak = p;
+        int on = p > peak - 12;                         /* the signal, not the noise left after it */
+        if (on) { last_on = t; heard += n / scan_rate; }
+        size_t k = 0;
+        for (size_t i = 0; i + 2 < na; i += 3) {       /* 48 -> 16 kHz */
+            float v = (audio[i] + audio[i + 1] + audio[i + 2]) / 3;
+            pcm[k++] = (int16_t)lrintf(fmaxf(-1, fminf(1, v)) * 32767);
+        }
+        fwrite(pcm, 2, k, wf);
+        frames += (unsigned)k;
+        if (t - last_on > 2) break;
+        if (t - t0 > 60) { capped = 1; break; }
+    }
+    double end = last_on;
+    wav_header(wf, frames, 16000);
+    fclose(wf);
+    free(iq);
+    msid_demod_free(d);
+    if (capped) cool(f, now_s() + 600);                  /* on all the time: don't keep stopping for it */
+    cool(f, now_s() + 3);                                /* let the scanner move on first */
+    pthread_mutex_lock(&S.lock);
+    S.rec_freq = 0;
+    if (heard >= 0.8) {
+        clips_add(name, t0, frames / 16000.0, f, band, mode, snr);
+        logbook_extend(f, t0, end);
+    } else unlink(path);
+    pthread_mutex_unlock(&S.lock);
+    rxb->tune(hops[0].centre);
+}
+
+/* After a sweep: a voice channel worth recording that is on air now, or 0. */
+static double pick_recording(int *mode, char band[12], float *snr)
+{
+    if (!S.set.record) return 0;
+    double now = now_s(), best = 0;
+    float bs = -1;
+    pthread_mutex_lock(&S.lock);
+    for (int i = 0; i < S.nsig; i++) {
+        signal_t *s = &S.sig[i];
+        if (!s->on_now || s->interference || s->bandwidth < 4000 || s->mode == M_WFM || !strcmp(s->band, "fm")) continue;
+        if (s->bandwidth >= 16000 && s->bandwidth <= 30000) continue;          /* digital */
+        if (cooling(s->freq, now)) continue;
+        channel_t *c = channel_find(s->freq);
+        if (S.set.record == 1 && !(c && c->alert)) continue;
+        if (s->snr > bs) { bs = s->snr; best = s->freq; *mode = s->mode; snprintf(band, 12, "%s", s->band); *snr = s->snr; }
+    }
+    pthread_mutex_unlock(&S.lock);
+    return best;
 }
 
 /* ---- main loop ---- */
 
+static void choose_params(void)
+{
+    scan_rate = rxb->scan_rate;
+    fft_size = rxb->fft;
+    averages = rxb->averages;
+    if (S.set.light && rxb->light_rate > 0 && rxb->light_rate < scan_rate) {
+        scan_rate = rxb->light_rate;                       /* fewer samples to move and transform */
+        fft_size = 4096;
+        averages = 8;
+    }
+}
+
 static int open_receiver(void)
 {
-    int r = msi_open(&dev, 0);
-    if (r != MSI_OK) {
-        dev = NULL;
-        if (r == MSI_ERR_ACCESS) set_status(ACT_NO_RECEIVER, "The receiver is in use by another program, or this user may not open it");
-        else set_status(ACT_NO_RECEIVER, "Plug in the receiver");
+    char err[200] = "Plug in the receiver";
+    extern const char *g_receiver;
+    const rx_backend *b = rx_find(g_receiver ? g_receiver : S.set.receiver);
+    if (!b) b = rx_auto();
+    if (!b) {
+        set_status(ACT_NO_RECEIVER, "Plug in a receiver (an MSi2500 or an RTL-SDR dongle)");
         pthread_mutex_lock(&S.lock); S.receiver_present = 0; pthread_mutex_unlock(&S.lock);
         return 0;
     }
-    msi_set_sample_rate(dev, (uint32_t)SCAN_RATE);
-    msi_set_ppm(dev, S.set.ppm);
-    msi_set_iq_correction(dev, 1);       /* removes the centre spike and mirror images */
-    msi_set_gain(dev, S.set.gain);       /* fixed, so levels stay comparable */
-    msi_set_settle_hold(dev, 1, 0);
-    ring_discard();
-    r = msi_start_rx(dev, on_iq, NULL);
-    if (r != MSI_OK) {
-        set_status(ACT_ERROR, "The receiver didn't start (%s)", msi_strerror(r));
-        msi_close(dev); dev = NULL;
+    rxb = b;
+    if (rxb->open(err, sizeof err) != 0) {
+        set_status(ACT_NO_RECEIVER, "%s", err);
+        pthread_mutex_lock(&S.lock); S.receiver_present = 0; pthread_mutex_unlock(&S.lock);
         return 0;
     }
-    pthread_mutex_lock(&S.lock); S.receiver_present = 1; pthread_mutex_unlock(&S.lock);
-    logmsg("receiver open, scanning");
+    choose_params();
+    rxb->ppm(S.set.ppm);
+    rxb->gain(S.set.gain);                /* fixed, so levels stay comparable */
+    if (rxb->start(scan_rate) != 0) {
+        set_status(ACT_ERROR, "The receiver didn't start");
+        rxb->close();
+        return 0;
+    }
+    rx_open_ok = 1;
+    if (spec) msid_spectrum_free(spec);
+    spec = msid_spectrum_new((unsigned)fft_size);
+    nhops = 0;
+    pthread_mutex_lock(&S.lock);
+    S.receiver_present = 1;
+    snprintf(S.rx_label, sizeof S.rx_label, "%s", rxb->label);
+    snprintf(S.rx_hardware, sizeof S.rx_hardware, "%s", rxb->hardware);
+    S.scan_rate = scan_rate;
+    pthread_mutex_unlock(&S.lock);
+    logmsg("receiver open: %s, scanning at %.1f MS/s", rxb->label, scan_rate / 1e6);
     return 1;
+}
+
+static void close_receiver(void)
+{
+    if (rxb && rx_open_ok) rxb->close();
+    rx_open_ok = 0;
 }
 
 static void *radio_main(void *arg)
 {
     (void)arg;
-    spec = msid_spectrum_new(FFT_SIZE);
     double next_save = now_s() + 60;
     pthread_mutex_lock(&S.lock);
     S.air_next = now_s() + 120;          /* scan first, so the dashboard fills up */
@@ -725,8 +867,21 @@ static void *radio_main(void *arg)
     pthread_mutex_unlock(&S.lock);
 
     while (running) {
-        if (!dev && !open_receiver()) { sleep(2); continue; }
-        if (S.plan_changed || !nhops) { build_plan(); msi_set_gain(dev, S.set.gain); msi_set_ppm(dev, S.set.ppm); }
+        if (S.reopen) { S.reopen = 0; close_receiver(); }
+        if (!rx_open_ok && !open_receiver()) { sleep(2); continue; }
+        if (S.plan_changed || !nhops) {
+            double old = scan_rate;
+            choose_params();
+            if (scan_rate != old) {
+                restart_at(scan_rate);
+                msid_spectrum_free(spec);
+                spec = msid_spectrum_new((unsigned)fft_size);
+                pthread_mutex_lock(&S.lock); S.scan_rate = scan_rate; pthread_mutex_unlock(&S.lock);
+            }
+            build_plan();
+            rxb->gain(S.set.gain);
+            rxb->ppm(S.set.ppm);
+        }
         double now = now_s();
 
         if (S.set.aircraft_minutes > 0 && now >= S.air_next) {
@@ -741,28 +896,27 @@ static void *radio_main(void *arg)
         } else {
             set_status(ACT_SCANNING, "Scanning %d band%s", S.set.nscan, S.set.nscan == 1 ? "" : "s");
             one_sweep();
+            int mode = 0; char band[12] = ""; float snr = 0;
+            double rf = device_ok() ? pick_recording(&mode, band, &snr) : 0;
+            if (rf > 0) record_channel(rf, mode, band, snr);
         }
 
-        if (dev && !device_ok()) {
-            logmsg("receiver lost (state %d)", msi_get_state(dev));
-            msi_stop_rx(dev);
-            msi_close(dev);
-            dev = NULL;
+        if (!device_ok()) {
+            logmsg("receiver lost");
+            close_receiver();
             set_status(ACT_NO_RECEIVER, "The receiver was unplugged. Plug it back in and listening resumes by itself.");
             pthread_mutex_lock(&S.lock); S.receiver_present = 0; pthread_mutex_unlock(&S.lock);
             sleep(2);
             continue;
         }
-        if (dev) {
-            float rms = 0, peak = 0;
-            msi_get_level(dev, &rms, &peak);
-            msi_stats_t st; msi_get_stats(dev, &st);
-            pthread_mutex_lock(&S.lock);
-            S.level_rms = rms; S.level_peak = peak;
-            S.gain_now = msi_get_gain(dev);
-            S.samples_lost = st.samples_lost;
-            pthread_mutex_unlock(&S.lock);
-        }
+        float rms = 0, peak = 0;
+        rxb->level(&rms, &peak);
+        uint64_t lost = rxb->lost();
+        pthread_mutex_lock(&S.lock);
+        S.level_rms = rms; S.level_peak = peak;
+        S.gain_now = S.set.gain;
+        S.samples_lost = lost;
+        pthread_mutex_unlock(&S.lock);
         if (now_s() > next_save) {
             pthread_mutex_lock(&S.lock);
             logbook_save(0);
@@ -770,22 +924,22 @@ static void *radio_main(void *arg)
             next_save = now_s() + 60;
         }
     }
-    if (dev) { msi_stop_rx(dev); msi_close(dev); dev = NULL; }
-    msid_spectrum_free(spec);
+    close_receiver();
+    if (spec) msid_spectrum_free(spec);
     return NULL;
 }
 
 void radio_start(void)
 {
-    ring = malloc(sizeof(int16_t) * RING_CAP);
-    if (!ring) abort();
+    rx_ring_init();
     running = 1;
+    rx_running = 1;
     pthread_create(&thread, NULL, radio_main, NULL);
 }
 
 void radio_stop(void)
 {
     running = 0;
+    rx_running = 0;
     pthread_join(thread, NULL);
-    free(ring);
 }

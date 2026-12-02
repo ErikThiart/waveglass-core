@@ -1,4 +1,4 @@
-// Wavedesk Station dashboard. Plain JavaScript, no build step.
+// Waveglass Station dashboard. Plain JavaScript, no build step.
 'use strict';
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -97,8 +97,10 @@ const STATE = {
   'scanning': ['Listening', 'live'],
   'fm-names': ['Reading FM names', 'live'],
   'aircraft': ['Watching aircraft', 'live'],
+  'recording': ['Recording', 'rec'],
   'error': ['Problem', 'err'],
 };
+let APP = 'Waveglass Station';
 function renderStatus() {
   const pill = $('#state-pill');
   if (!live) { pill.className = 'pill err'; $('#state-text').textContent = 'Station not reachable'; return; }
@@ -106,13 +108,16 @@ function renderStatus() {
   pill.className = 'pill ' + cls;
   $('#state-text').textContent = txt;
   $('#place').textContent = live.place || 'Radio logger';
+  if (live.app && live.app !== APP) { APP = live.app; $$('#app-name, .app-name').forEach(e => e.textContent = APP); }
   const nLive = live.onAir.filter(s => s.live).length;
-  document.title = (nLive ? `(${nLive}) ` : '') + 'Wavedesk Station';
+  document.title = (nLive ? `(${nLive}) ` : '') + APP;
+  if (!live.setupDone && settings && !setupShown) showSetup();
 
   const titles = {
     'scanning': 'Scanning the airwaves',
     'fm-names': 'Reading FM station names',
     'aircraft': 'Listening for aircraft',
+    'recording': 'Recording a transmission',
     'no-receiver': 'Waiting for the receiver',
     'starting': 'Starting up',
     'error': 'Something is wrong',
@@ -121,11 +126,13 @@ function renderStatus() {
   let detail = live.detail;
   if (live.activity === 'scanning')
     detail = `Checking ${live.hopsPerSweep} slices of the radio spectrum over and over. Now at ${mhz(live.hop, 1)}.`;
+  if (live.activity === 'recording' && live.recording)
+    detail = `Someone is talking on ${mhz(live.recording.freq)}. Scanning carries on when they stop.`;
   $('#hero-detail').textContent = detail;
   $('#h-sweep').textContent = live.sweepSeconds ? live.sweepSeconds.toFixed(1) : '–';
   $('#h-scanned').textContent = live.scannedTotal ? dur(live.scannedTotal) : '–';
   $('#h-up').textContent = dur(live.now - live.started);
-  $('#foot').textContent = `Wavedesk Station ${live.version} · receiver gain ${live.gain} dB · input ${live.level} dBFS · ${n0(live.sweepsTotal)} sweeps logged` +
+  $('#foot').textContent = `${APP} ${live.version} · ${live.receiverName || 'no receiver'} · gain ${live.gain} dB · input ${live.level} dBFS · ${n0(live.sweepsTotal)} sweeps logged` +
     (live.samplesLost ? ` · ${n0(live.samplesLost)} samples lost` : '');
 }
 
@@ -157,6 +164,7 @@ function renderOnAir() {
       <div class="main"><div class="t1">${s.live ? '<span class="live-dot"></span>' : ''}<span class="freq">${mhz(s.freq)}</span> · ${esc(s.bandName)}</div>
       <div class="t2">${esc(s.mode)} · ${s.count > 1 ? `heard ${n0(s.count)} times` : 'new channel'} · ${esc(s.reason)}</div></div>
       <div class="side">${s.live ? 'on air ' + dur(live.now - s.since) : ago(s.last)}<br>${s.snr} dB</div>
+      ${s.count ? starBtn(s.freq) : ''}
     </div>`).join('');
 }
 
@@ -174,6 +182,69 @@ function renderLatest() {
   $('#latest').innerHTML = hist.feed.length ? feedRows(hist.feed, 6)
     : `<div class="empty"><b>Nothing logged yet</b>Transmissions appear here as the scanner hears them. Busy channels can take a few minutes; quiet ones, hours.</div>`;
 }
+
+// ---- starred channels ----
+const starred = f => !!(hist && hist.channels.find(c => c.freq === f && c.starred));
+const starBtn = f => `<button class="star ${starred(f) ? 'on' : ''}" data-star="${f}" title="${starred(f) ? 'Starred: alerts and recordings are on' : 'Star: get alerts and recordings for this channel'}" aria-label="Star">${starred(f) ? '★' : '☆'}</button>`;
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-star]');
+  if (!b) return;
+  const f = +b.dataset.star, on = !starred(f);
+  try {
+    await post('/api/channel', { freq: f, starred: on });
+    const c = hist.channels.find(c => c.freq === f); if (c) c.starred = on;
+    toast(on ? `Starred ${mhz(f)}` + (settings && settings.record === 0 ? '. Turn on recording in Settings to record it.' : '') : `${mhz(f)} unstarred`);
+    render();
+  } catch (err) { toast(err.message); }
+});
+
+// ---- recordings ----
+let clips = null, clipsQ = '', clipsTimer = null;
+async function loadClips() {
+  try { clips = await get('/api/clips' + (clipsQ ? '?q=' + encodeURIComponent(clipsQ) : '')); } catch { return; }
+  if (tab === 'recordings') renderClips();
+}
+function renderClips() {
+  if (!clips) { loadClips(); return; }
+  const note = $('#rec-note');
+  const t = clips.transcriber || '';
+  $('#rec-hint').textContent = clipsQ ? `${clips.clips.length} found` : `${n0(clips.count)} kept`;
+  if (clips.record === 0) { note.hidden = false; note.innerHTML = 'Recording is off. Turn it on in <a href="#settings" data-goto="settings">Settings</a>.'; }
+  else if (/isn't installed/.test(t)) { note.hidden = false; note.innerHTML = 'Recordings are kept, but there are no transcripts yet: whisper.cpp isn\'t installed. Run <code>station/install.sh --with-transcripts</code> once to add it.'; }
+  else note.hidden = true;
+  const el = $('#clips');
+  // keep a playing clip playing
+  const playing = $$('#clips audio').find(a => !a.paused);
+  if (playing) return;
+  if (!clips.clips.length) {
+    el.innerHTML = clipsQ ? `<div class="empty"><b>Nothing matches “${esc(clipsQ)}”</b>Try a word, a frequency like 446.006, or a band name.</div>`
+      : `<div class="empty"><b>No recordings yet</b>${clips.record === 1 ? 'Star a busy channel on the Busy times page, and the next time someone talks on it, it is recorded here.' : 'The next time someone talks, it is recorded here.'}</div>`;
+    return;
+  }
+  el.innerHTML = clips.clips.map(c => {
+    const text = c.state === 0 ? '<span class="faint">Writing down what was said…</span>'
+      : c.state === 2 ? '<span class="faint">No transcript</span>'
+      : c.text ? '“' + hl(c.text) + '”' : '<span class="faint">No speech heard</span>';
+    return `<div class="row clip">${icon(c.band)}
+      <div class="main"><div class="t1"><span class="freq">${mhz(c.freq)}</span> · ${esc(c.bandName)} <span class="faint">· ${clock(c.start)} · ${c.duration.toFixed(0)} s</span></div>
+      <div class="t2 said">${text}</div>
+      <audio controls preload="none" src="/clips/${encodeURI(c.file)}"></audio></div>
+      <div class="side"><a class="link" href="/clips/${encodeURI(c.file)}" download>Save</a><br><button class="link" data-del="${esc(c.file)}">Delete</button></div>
+    </div>`;
+  }).join('');
+}
+function hl(t) {
+  const e = esc(t);
+  if (!clipsQ || /^[\d.]+$/.test(clipsQ)) return e;
+  const q = esc(clipsQ).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return e.replace(new RegExp(q, 'gi'), m => `<mark>${m}</mark>`);
+}
+$('#rec-q').addEventListener('input', e => { clipsQ = e.target.value.trim(); clearTimeout(clipsTimer); clipsTimer = setTimeout(loadClips, 250); });
+$('#clips').addEventListener('click', async e => {
+  const b = e.target.closest('[data-del]');
+  if (!b || !confirm('Delete this recording?')) return;
+  try { await post('/api/clip-delete', { file: b.dataset.del }); loadClips(); } catch (err) { toast(err.message); }
+});
 
 // ---- panoramas ----
 function renderPanos() {
@@ -296,6 +367,7 @@ function renderBusy() {
       <div class="main"><div class="t1"><span class="freq">${mhz(c.freq)}</span> · ${esc(c.bandName)}</div>
       <div class="t2">${n0(c.count)} transmissions · ${dur(c.onAir)} on air · last ${ago(c.last)}${c.regulars ? ` · ${c.regulars} regular transmitter${c.regulars > 1 ? 's' : ''}` : ''}</div></div>
       <div class="spark" title="by hour of the day, midnight to midnight">${bars}</div>
+      ${starBtn(c.freq)}
     </div>`;
   }).join('') : `<div class="empty"><b>No channels yet</b>Busy channels show up here after the scanner has heard them a few times.</div>`;
 }
@@ -452,6 +524,26 @@ function renderSettings() {
   $('#s-place').value = settings.place;
   $('#s-antenna').value = settings.antenna;
   $('#s-grid').value = settings.grid;
+  $('#s-rx').innerHTML = `<option value="auto">Automatic</option>` + settings.receivers.map(r =>
+    `<option value="${r.id}">${esc(r.label)}${r.attached ? '' : ' (not plugged in)'}</option>`).join('');
+  $('#s-rx').value = settings.receiver;
+  $('#rx-now').textContent = settings.receiverName ? 'using: ' + settings.receiverName : 'no receiver found';
+  $('#s-light').checked = settings.light;
+  $('#s-record').value = String(settings.record);
+  $('#s-transcribe').checked = settings.transcribe;
+  $('#s-clipsmb').value = String(settings.clipsMB);
+  if (!$('#s-clipsmb').value) { $('#s-clipsmb').insertAdjacentHTML('beforeend', `<option value="${settings.clipsMB}">${settings.clipsMB} MB</option>`); $('#s-clipsmb').value = String(settings.clipsMB); }
+  $('#whisper-state').textContent = settings.transcriber;
+  if (document.activeElement !== $('#s-ntfy')) $('#s-ntfy').value = settings.ntfyUrl;
+  $('#s-tgtoken').placeholder = settings.telegramToken ? 'saved (type to replace)' : '123456:ABC…';
+  if (document.activeElement !== $('#s-tgchat')) $('#s-tgchat').value = settings.telegramChat;
+  $('#s-al-star').checked = settings.alertStarred;
+  $('#s-al-xmtr').checked = settings.alertNewTransmitter;
+  $('#s-al-air').checked = settings.alertAircraft;
+  $('#s-share').checked = settings.share;
+  $('#share-state').textContent = !settings.grid ? 'Set your grid square below first.'
+    : settings.shareStatus ? settings.shareStatus + (settings.shareLast ? ' · last sent ' + ago(settings.shareLast) : '')
+    : settings.share ? 'The first summary goes out within the hour.' : 'Off';
   $('#data-dir').textContent = `The history is kept in ${settings.dataDir} on the station's computer and saved every minute.`;
 }
 
@@ -479,6 +571,51 @@ $('#s-gain').addEventListener('change', e => saveSettings({ gain: +e.target.valu
 $('#s-thr').addEventListener('input', e => $('#s-thr-v').textContent = e.target.value + ' dB');
 $('#s-thr').addEventListener('change', e => saveSettings({ threshold: +e.target.value }));
 $('#s-ppm').addEventListener('change', e => saveSettings({ ppm: +e.target.value }));
+$('#s-rx').addEventListener('change', e => saveSettings({ receiver: e.target.value }));
+$('#s-light').addEventListener('change', e => saveSettings({ light: e.target.checked }));
+$('#s-record').addEventListener('change', e => saveSettings({ record: +e.target.value }));
+$('#s-transcribe').addEventListener('change', e => saveSettings({ transcribe: e.target.checked }));
+$('#s-clipsmb').addEventListener('change', e => saveSettings({ clipsMB: +e.target.value }));
+['#s-al-star', '#s-al-xmtr', '#s-al-air'].forEach((id, i) => $(id).addEventListener('change', e =>
+  saveSettings({ [['alertStarred', 'alertNewTransmitter', 'alertAircraft'][i]]: e.target.checked })));
+function alertFields() {
+  const p = { ntfyUrl: $('#s-ntfy').value.trim(), telegramChat: $('#s-tgchat').value.trim() };
+  if ($('#s-tgtoken').value.trim()) p.telegramToken = $('#s-tgtoken').value.trim();
+  return p;
+}
+$('#save-alerts').addEventListener('click', async () => {
+  if (await saveSettings(alertFields(), true)) { $('#s-tgtoken').value = ''; $('#alert-msg').textContent = 'Saved.'; setTimeout(() => $('#alert-msg').textContent = '', 2500); }
+});
+$('#test-alert').addEventListener('click', async () => {
+  if (!(await saveSettings(alertFields(), true))) return;
+  $('#s-tgtoken').value = '';
+  $('#alert-msg').textContent = 'Sending…';
+  try { await post('/api/alert-test', {}); $('#alert-msg').textContent = 'Sent. Check your phone.'; }
+  catch (e) { $('#alert-msg').textContent = e.message; }
+});
+$('#s-share').addEventListener('change', async e => { if (!(await saveSettings({ share: e.target.checked }))) e.target.checked = false; });
+$('#share-now').addEventListener('click', async () => {
+  try { await post('/api/atlas-send', {}); toast('Sending…'); setTimeout(async () => { settings = await get('/api/settings'); renderSettings(); }, 4000); }
+  catch (e) { toast(e.message); }
+});
+
+// ---- first run ----
+let setupShown = false;
+function showSetup() {
+  setupShown = true;
+  const def = ['fm', 'air', 'pmr', 'marine', 'vhfbiz', 'ham2m'];
+  $('#su-bands').innerHTML = settings.bands.map(b => `<label class="su-band">${icon(b.id)}<span><b>${esc(b.name)}</b><small>${esc(b.subtitle)}</small></span>
+    <input type="checkbox" class="switch" value="${b.id}" ${b.enabled || (!settings.bands.some(x => x.enabled) && def.includes(b.id)) ? 'checked' : ''}></label>`).join('');
+  $('#su-place').value = settings.place || '';
+  $('#su-rx').textContent = live && live.receiverName ? `Receiver found: ${live.receiverName}.` : 'No receiver is plugged in yet. Plug one in any time and listening starts by itself.';
+  $('#setup').hidden = false;
+}
+$('#su-done').addEventListener('click', async () => {
+  const scan = $$('#su-bands input:checked').map(x => x.value);
+  if (!scan.length) return toast('Pick at least one');
+  const ok = await saveSettings({ scan, place: $('#su-place').value.trim(), record: +$('#su-record').value, setupDone: true }, true);
+  if (ok) { $('#setup').hidden = true; poll(); }
+});
 $('#save').addEventListener('click', async () => {
   const ok = await saveSettings({ place: $('#s-place').value.trim(), antenna: $('#s-antenna').value.trim(), grid: $('#s-grid').value.trim() }, true);
   $('#save-msg').textContent = ok ? 'Saved.' : '';
@@ -500,6 +637,7 @@ function render() {
   renderStatus();
   if (tab === 'now') { renderTiles(); renderOnAir(); renderLatest(); renderPanos(); }
   if (tab === 'activity') renderFeed();
+  if (tab === 'recordings') renderClips();
   if (tab === 'busy') renderBusy();
   if (tab === 'transmitters') renderXmtrs();
   if (tab === 'fm') renderStations();
@@ -516,12 +654,14 @@ async function poll() {
 async function loadHistory() {
   try { hist = await get('/api/history'); } catch { return; }
   if (tab !== 'settings') render();
+  if (tab === 'recordings') loadClips();
 }
 
 // ?snap renders everything before the page's load event (for headless screenshots: firefox --screenshot)
 function loadNow() {
   const sync = u => { const x = new XMLHttpRequest(); x.open('GET', u, false); x.send(); return JSON.parse(x.responseText); };
-  settings = sync('/api/settings'); live = sync('/api/live'); hist = sync('/api/history');
+  settings = sync('/api/settings'); live = sync('/api/live'); hist = sync('/api/history'); clips = sync('/api/clips');
+  if (location.search.includes('setup')) { live.setupDone = false; } else setupShown = true;
   showTab(tab);
 }
 

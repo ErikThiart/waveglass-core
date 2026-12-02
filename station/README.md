@@ -1,49 +1,113 @@
-# Wavedesk Station
+# Waveglass Station
 
-An always-on radio logger for Linux. Leave a computer running with the receiver plugged in, and Wavedesk Station listens around the clock and shows what it heard on a web page you can open on that computer or on your phone.
+An always-on radio logger for Linux and the Raspberry Pi. Leave a computer running with a receiver plugged in, and Waveglass Station listens around the clock and shows what it heard on a web page you can open on that computer or on your phone.
 
 What it does, on its own:
 
 - **Scans** the bands you choose (FM radio, aircraft, marine, walkie-talkies, two-way radio, ham radio, shortwave) about once a second.
 - **Keeps a log** of every transmission it hears, with the time, the channel and how long it lasted.
+- **Records what people say** on the channels you star (or on every voice channel), and **writes it down** with [whisper.cpp](https://github.com/ggml-org/whisper.cpp), on the same computer. The recordings are searchable by what was said.
+- **Sends alerts to your phone** (ntfy or Telegram) when a starred channel comes on air, a new regular transmitter appears, or a new aircraft is heard.
 - **Learns when each channel is busy**, as a week-long chart of busy hours.
 - **Tells transmitters apart** on a channel by their small frequency error and their strength, and labels them A, B, C. You can name them.
 - **Reads FM station names** and song titles (RDS).
 - **Follows aircraft** a minute in every ten on 1090 MHz (ADS-B), with a map when they send positions.
-- **Exports** its history for the Wavedesk Mac app, and the anonymous summary and table used by the Wavedesk Atlas map and the research dataset.
+- **Shares a weekly summary** with the Waveglass Atlas map, if you turn it on: busy hours per channel and your grid square, nothing else.
+- **Exports** its history for the Waveglass Mac app, and the anonymous summary and table used by Waveglass Atlas and the research dataset.
 
-It is built on this repository's driver and signal-processing library, written in C, and needs nothing beyond what the driver needs.
+## Receivers
+
+| Receiver | Status |
+|---|---|
+| **MSi2500** (SDRplay RSP1, MSI.SDR and clones), with this repository's driver | Tested: scanning, recording, FM names and aircraft, around the clock. |
+| **RTL-SDR** dongles (RTL2832U with R820T/R828D, e.g. RTL-SDR Blog V3/V4) through `librtlsdr` | Written and tested against the simulator, which behaves like one (2.4 MS/s, retune settling, 8-bit samples). **Not yet tried on a real dongle.** |
+| **Simulator** (`-r sim`) | Built in: two FM stations, walkie-talkie, marine, ham and aircraft calls on fixed schedules, and ADS-B replies. For trying the dashboard without a receiver, and for the automatic tests. |
+
+The station picks whichever receiver is plugged in (the MSi2500 first). Settings → Receiver chooses one.
+
+## Computers
+
+| Computer | Status |
+|---|---|
+| Linux PC or laptop, x86_64 | Tested (an MSI laptop running Linux Mint, around the clock). |
+| **Raspberry Pi 4 or 5**, Raspberry Pi OS 64-bit | Builds and passes the simulator test on 64-bit ARM in CI. **Not yet run on a real Pi.** It starts in *light scanning* (2.4 MS/s, smaller spectra), which suits a Pi with an RTL-SDR; turn it off in Settings on a Pi 5 with an MSi2500. Use the base.en speech model on a Pi 5 and tiny.en on a Pi 4. |
+| Raspberry Pi 3 and older, 32-bit systems | Not supported. |
 
 ## Install
 
-You need the driver's build tools (`sudo apt install build-essential libusb-1.0-0-dev pkg-config`) and the receiver set up to work without root (`sudo linux/setup.sh`, once). Then, from the repository folder:
+### One line
+
+On Linux or Raspberry Pi OS (64-bit), as your normal user:
 
 ```bash
-station/install.sh
+curl -fsSL https://erikthiart.com/waveglass/station/get.sh | sh
 ```
 
-That builds it, starts it, makes it start by itself whenever you log in, and adds **Wavedesk Station** to the applications menu. It prints the address to open on your phone.
+Add transcripts (builds whisper.cpp and downloads a 142 MB speech model; a few minutes, longer on a Pi):
+
+```bash
+curl -fsSL https://erikthiart.com/waveglass/station/get.sh | sh -s -- --with-transcripts
+```
+
+It asks for your password once, to install the build tools and let your user use the receivers. It then downloads the source to `~/waveglass-core`, builds it, starts it and prints the address to open on your phone. Run it again any time to update.
+
+### From the source
+
+You need the driver's build tools (`sudo apt install build-essential libusb-1.0-0-dev pkg-config`, plus `librtlsdr2` for RTL-SDR dongles and `cmake` for transcripts) and the receiver set up to work without root (`sudo linux/setup.sh`, once). Then, from the repository folder:
+
+```bash
+station/install.sh                       # or: station/install.sh --with-transcripts
+```
+
+That builds it, starts it, makes it start by itself whenever you log in, and adds **Waveglass Station** to the applications menu.
 
 - On the computer: http://localhost:8457/
 - On a phone on the same Wi-Fi: http://the-computer's-address:8457/
 
-To update after pulling new code, run `station/install.sh` again. To remove it, `station/install.sh --remove` (your history stays).
+The first visit asks three things: a name for the station, which bands to listen to, and whether to record. To update after pulling new code, run `station/install.sh` again. To remove it, `station/install.sh --remove` (your history stays).
+
+If you ran the earlier **Wavedesk Station**, the installer replaces it and the history moves over by itself.
 
 ### Keeping it running
 
-- **After a restart, before anyone logs in:** run `sudo loginctl enable-linger $USER` once.
+- **After a restart, before anyone logs in:** run `sudo loginctl enable-linger $USER` once (the one-line install does this).
 - **With the lid closed (laptops):** set the laptop not to sleep when the lid closes on mains power. On Linux Mint: System Settings → Power Management → "When the lid is closed" (on A/C power) → Do nothing.
 - **Unplugging the receiver** is fine: the station waits and carries on when it's plugged back in.
 
+## Recordings and transcripts
+
+Star a channel (☆ on the Now or Busy times page) and Settings → Recording → *Starred channels*. When someone talks on it, the scanner stays on the channel, demodulates it, and saves the call as a 16 kHz WAV file until it has been quiet for two seconds (at most a minute). Scanning carries on afterwards. *Every voice channel* records every call it hears instead.
+
+With whisper.cpp installed (`--with-transcripts`), each recording is written down in the background at the lowest priority, newest first. The Recordings page plays them, shows what was said and searches it. Recordings are kept until they fill the space you allow (500 MB by default, about 4 hours of speech), oldest removed first.
+
+The station looks for whisper.cpp in its data folder (`whisper/whisper-cli` and a `ggml-*.bin` model), then on the `PATH` (`whisper-cli`), and for models in `~/whisper.cpp/models/`.
+
+Recording means listening to what people say. In many countries it is legal to receive any radio transmission but not to share or act on what you hear in private communications. Keep recordings to yourself.
+
+## Alerts
+
+Settings → Alerts on your phone. Either or both:
+
+- **ntfy** (simplest): install the ntfy app, subscribe to a topic with a long random name, and paste its address (`https://ntfy.sh/your-topic`). Anyone who knows the topic name can read it, so make it hard to guess, or run your own ntfy server.
+- **Telegram**: create a bot with @BotFather, send it a message, and get your chat id from @userinfobot.
+
+Press *Send a test* to check. Alerts go out through the `curl` program. A starred channel alerts once per quiet spell (not again until it has been quiet for 10 minutes); new-aircraft alerts are limited to one every 5 minutes.
+
+## Waveglass Atlas
+
+Settings → Waveglass Atlas → *Share a weekly summary* sends `waveglass.spectrum-summary/1` to erikthiart.com/waveglass/atlas once a week: busy seconds per band and per channel for each hour of the week, the channels' modes and call counts, transmitter counts, your 4-character grid square, your antenna description, and a random contributor id. No recordings, transcripts, names, or exact times. *See exactly what is sent* shows the file.
+
 ## Where things are kept
 
-`~/.local/share/wavedesk-station/`:
+`~/.local/share/waveglass-station/`:
 
 | File | What |
 |---|---|
 | `activity.json` | The history: channels, busy hours, transmissions of the last week, transmitters, FM stations. Same format as the Mac app's `activity.json`, with extra RDS fields it ignores. |
 | `station.json` | The aircraft log and running totals. |
-| `settings.json` | Your choices from the Settings page. |
+| `settings.json` | Your choices from the Settings page. It holds the Telegram bot token, so it is readable only by you. |
+| `clips/`, `clips.json` | Recordings, by day, and their transcripts. |
+| `whisper/` | whisper.cpp and its model, if installed with `--with-transcripts`. |
 
 The history is saved every minute and when the station stops.
 
@@ -53,32 +117,34 @@ From Settings → "Take the data with you", or directly:
 
 | Address | What |
 |---|---|
-| `/export/activity.json` | History for the Wavedesk Mac app. Quit Wavedesk on the Mac and put it at `~/Library/Application Support/Wavedesk/activity.json`. |
-| `/export/spectrum-summary.json` | `wavedesk.spectrum-summary/1`, the anonymous summary for Wavedesk Atlas (needs the grid square set). |
+| `/export/activity.json` | History for the Waveglass Mac app. Quit Waveglass on the Mac and put it at `~/Library/Application Support/Waveglass/activity.json`. |
+| `/export/spectrum-summary.json` | `waveglass.spectrum-summary/1`, the anonymous summary for Waveglass Atlas (needs the grid square set). |
 | `/export/dataset.csv` | The research dataset table: one row per channel per UTC hour of the week. |
 | `/export/transmissions.csv` | Every transmission of the last week. |
 | `/export/aircraft.csv` | Every aircraft heard. |
 
-The summary and table follow `docs/SPECTRUM-MAP.md` in the Wavedesk app, with the same rules: only channels heard at least three times, hours in UTC, and no times, recordings or names.
+The summary and table follow `docs/SPECTRUM-MAP.md` in the Waveglass app, with the same rules: only channels heard at least three times, hours in UTC, and no times, recordings or names.
 
 ## Running it by hand
 
 ```bash
 make station
-build/wavedesk-station            # dashboard on port 8457, all network interfaces
-build/wavedesk-station -l 127.0.0.1 -p 9000 -d /tmp/test-history
+build/waveglass-station            # dashboard on port 8457, all network interfaces
+build/waveglass-station -r sim -l 127.0.0.1 -p 9000 -d /tmp/test-history     # no receiver needed
+station/tests/smoke.sh build/waveglass-station                                 # the automatic test
 ```
 
-`-w station/web` serves the dashboard files from the folder instead of the copy built into the program, for working on the page. Logs go to standard error, or `journalctl --user -u wavedesk-station` when installed.
+`-r` picks the receiver (`auto`, `msi2500`, `rtlsdr`, `sim`) whatever the settings say. `-w station/web` serves the dashboard files from the folder instead of the copy built into the program, for working on the page. Logs go to standard error, or `journalctl --user -u waveglass-station` when installed.
 
-The dashboard has no password. Anyone on your network can open it and change the settings, so don't forward its port to the internet.
+The dashboard has no password. Anyone on your network can open it, play the recordings and change the settings, so don't forward its port to the internet.
 
 ## How it shares the receiver
 
 There is one receiver, so the station takes turns:
 
-1. **Scanning** most of the time: 7.2 MS/s, hops of about 5.6 MHz, 16 averaged 8192-point spectra per hop, the driver's settle hold so each hop starts on clean samples, fixed gain so levels compare over time.
-2. **FM names** every few minutes: tunes each station it found, demodulates it and decodes RDS for up to 14 seconds, newest-unnamed first.
-3. **Aircraft** for the chosen minutes in every ten: 6 MS/s on 1090 MHz, Mode S extended squitters, positions from CPR pairs.
+1. **Scanning** most of the time. MSi2500: 7.2 MS/s, hops of about 5.6 MHz, 16 averaged 8192-point spectra per hop, the driver's settle hold so each hop starts on clean samples. RTL-SDR and light scanning: 2.4 MS/s, hops of about 1.9 MHz, 8 averaged 4096-point spectra, and the samples from before each retune are dropped. Fixed gain, so levels compare over time.
+2. **Recording**, when a starred channel is busy: the scanner stays there until the call ends.
+3. **FM names** every few minutes: tunes each station it found, demodulates it and decodes RDS for up to 14 seconds, newest-unnamed first.
+4. **Aircraft** for the chosen minutes in every ten: 1090 MHz, Mode S extended squitters, positions from CPR pairs. The MSi2500 samples at 6 MS/s; an RTL-SDR at 2.4 MS/s, with the signal's envelope resampled to 6 MS/s for the decoder (aircraft decode from the simulator this way; how many a real dongle catches is not yet measured).
 
-The scanner, the activity log and the transmitter fingerprints are ports of the Wavedesk Mac app's, so the two produce the same kind of history.
+The scanner, the activity log and the transmitter fingerprints are ports of the Waveglass Mac app's, so the two produce the same kind of history.

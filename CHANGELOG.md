@@ -11,7 +11,7 @@ This project uses [semantic versioning](https://semver.org). The public API is t
 - Narrow FM audio now passes through a 300 Hz high-pass (4th-order Butterworth). Before, a transmitter off frequency left a constant level in the audio (a handheld 2 kHz off gave −0.29 of full scale), and CTCSS sub-tones came through. Found with a test transmitter; see `docs/research/log.md`.
 
 ### Added
-- Wavedesk Station (`station/`), an always-on logger with a web dashboard, built on the library.
+- Waveglass Station (`station/`), an always-on logger with a web dashboard, built on the library: scanning, an activity log, busy hours, transmitter fingerprints, FM names and aircraft; recordings of starred channels with whisper.cpp transcripts and search; phone alerts (ntfy, Telegram); a weekly Waveglass Atlas summary; RTL-SDR dongles through librtlsdr; a built-in simulated receiver; light scanning for the Raspberry Pi; a first-run setup page; and a one-line installer (`station/get.sh`). CI builds it on x86_64 and arm64 and runs it against the simulator (`station/tests/smoke.sh`).
 
 ## 1.0.0 (2026-12-02)
 

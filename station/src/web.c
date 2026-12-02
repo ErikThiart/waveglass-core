@@ -5,6 +5,7 @@
 #include "station.h"
 
 #include <arpa/inet.h>
+#include <ctype.h>
 #include <errno.h>
 #include <math.h>
 #include <netinet/in.h>
@@ -17,6 +18,10 @@
 #include <unistd.h>
 
 #include "msi2500_dsp.h"
+#include "rx.h"
+
+#include <fcntl.h>
+#include <sys/stat.h>
 
 extern volatile int g_quit;
 extern const char *g_webdir;
@@ -53,7 +58,7 @@ static void send_all(int fd, const char *p, size_t n)
 
 static void respond(int fd, int code, const char *type, const char *body, size_t len, const char *extra)
 {
-    const char *msg = code == 200 ? "OK" : code == 400 ? "Bad Request" : code == 404 ? "Not Found" : "Error";
+    const char *msg = code == 200 ? "OK" : code == 400 ? "Bad Request" : code == 404 ? "Not Found" : code == 206 ? "Partial Content" : "Error";
     char head[768];
     int n = snprintf(head, sizeof head,
                      "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n"
@@ -67,7 +72,7 @@ static void respond_json(int fd, sbuf *b) { respond(fd, 200, "application/json; 
 
 /* ---- API ---- */
 
-static const char *ACT[] = { "starting", "no-receiver", "scanning", "fm-names", "aircraft", "error" };
+static const char *ACT[] = { "starting", "no-receiver", "scanning", "fm-names", "aircraft", "error", "recording" };
 
 static const char *band_name(const char *id)
 {
@@ -79,7 +84,12 @@ static void api_live(sbuf *b)
 {
     double now = now_s();
     pthread_mutex_lock(&S.lock);
-    sb_puts(b, "{\"version\":\"" STATION_VERSION "\",\"now\":"); sb_jnum(b, now);
+    sb_puts(b, "{\"app\":\"" APP_NAME "\",\"version\":\"" STATION_VERSION "\",\"now\":"); sb_jnum(b, now);
+    sb_puts(b, ",\"receiverName\":"); sb_jstr(b, S.rx_label);
+    sb_puts(b, ",\"scanRate\":"); sb_jnum(b, S.scan_rate);
+    sb_printf(b, ",\"setupDone\":%s,\"recording\":", S.set.setup_done ? "true" : "false");
+    if (S.activity == ACT_RECORDING) { sb_puts(b, "{\"freq\":"); sb_jnum(b, S.rec_freq); sb_puts(b, ",\"since\":"); sb_jnum(b, S.rec_start); sb_puts(b, "}"); }
+    else sb_puts(b, "null");
     sb_printf(b, ",\"activity\":\"%s\",\"detail\":", ACT[S.activity]); sb_jstr(b, S.detail);
     sb_printf(b, ",\"receiver\":%s,\"gain\":%d,\"level\":", S.receiver_present ? "true" : "false", S.gain_now);
     sb_jnum(b, round(S.level_rms * 10) / 10);
@@ -91,7 +101,8 @@ static void api_live(sbuf *b)
     sb_puts(b, ",\"place\":"); sb_jstr(b, S.set.place);
     sb_printf(b, ",\"samplesLost\":%llu", (unsigned long long)S.samples_lost);
 
-    /* on air now: voice channels heard in the last sweep */
+    /* on air now: voice channels heard in the last sweep (the scanner's carrier limit) */
+    double voice_min = S.voice_min_bw > 0 ? S.voice_min_bw : 2500;
     int interference = 0, digital = 0;
     sb_puts(b, ",\"onAir\":[");
     for (int i = 0; i < S.nsig; i++) {
@@ -100,7 +111,7 @@ static void api_live(sbuf *b)
         int dig = s->bandwidth >= 16000 && s->bandwidth <= 30000 && s->mode != M_WFM && s->nrecent >= 6 && on / s->nrecent > 0.8;
         if (s->interference) { interference++; continue; }
         if (dig) { digital++; continue; }
-        if (!(s->on_now || (now - s->last < 60 && s->hits >= 1)) || !strcmp(s->band, "fm") || s->bandwidth < 4000) continue;
+        if (!(s->on_now || (now - s->last < 60 && s->hits >= 1)) || !strcmp(s->band, "fm") || s->bandwidth < voice_min) continue;
         channel_t *c = channel_find(s->freq);
         double since = c && c->ntx ? c->tx[c->ntx - 1].start : s->last;
         sb_puts(b, "{\"freq\":"); sb_jnum(b, s->freq);
@@ -256,8 +267,8 @@ static void api_history(sbuf *b)
         sb_puts(b, ",\"band\":"); sb_jstr(b, c->band);
         sb_puts(b, ",\"bandName\":"); sb_jstr(b, band_name(c->band));
         sb_puts(b, ",\"mode\":"); sb_jstr(b, mode_friendly(c->mode));
-        sb_printf(b, ",\"count\":%d,\"week\":%d,\"onAir\":%.0f,\"first\":%.0f,\"last\":%.0f,\"regulars\":%d,\"profile\":",
-                  c->count, week, on, c->first, c->last, nx);
+        sb_printf(b, ",\"count\":%d,\"week\":%d,\"onAir\":%.0f,\"first\":%.0f,\"last\":%.0f,\"regulars\":%d,\"starred\":%s,\"profile\":",
+                  c->count, week, on, c->first, c->last, nx, c->alert ? "true" : "false");
         put_profile24(b, c->onair, ba ? ba->observed : NULL);
         sb_puts(b, "},");
     }
@@ -354,7 +365,27 @@ static void api_settings(sbuf *b)
     sb_puts(b, ",\"place\":"); sb_jstr(b, s->place);
     sb_puts(b, ",\"contributor\":"); sb_jstr(b, s->contributor);
     sb_puts(b, ",\"dataDir\":"); sb_jstr(b, S.dir);
-    sb_puts(b, "}");
+    sb_puts(b, ",\"app\":\"" APP_NAME "\",\"version\":\"" STATION_VERSION "\",\"receiver\":"); sb_jstr(b, s->receiver);
+    sb_puts(b, ",\"receiverName\":"); sb_jstr(b, S.rx_label);
+    sb_puts(b, ",\"receivers\":[");
+    const rx_backend *rx[] = { &RX_MSI, &RX_RTL };
+    for (int i = 0; i < 2; i++) {
+        sb_puts(b, i ? ",{\"id\":" : "{\"id\":"); sb_jstr(b, rx[i]->id);
+        sb_puts(b, ",\"label\":"); sb_jstr(b, rx[i]->label);
+        sb_printf(b, ",\"attached\":%d}", rx[i]->count());
+    }
+    sb_printf(b, "],\"light\":%s,\"record\":%d,\"clipsMB\":%d,\"transcribe\":%s,\"transcriber\":",
+              s->light ? "true" : "false", s->record, s->clips_mb, s->transcribe ? "true" : "false");
+    sb_jstr(b, whisper_status());
+    sb_puts(b, ",\"telegramToken\":"); sb_jstr(b, s->tg_token[0] ? "set" : "");
+    sb_puts(b, ",\"telegramChat\":"); sb_jstr(b, s->tg_chat);
+    sb_puts(b, ",\"ntfyUrl\":"); sb_jstr(b, s->ntfy_url);
+    sb_printf(b, ",\"alertStarred\":%s,\"alertNewTransmitter\":%s,\"alertAircraft\":%s",
+              s->alert_starred ? "true" : "false", s->alert_new_xmtr ? "true" : "false", s->alert_aircraft ? "true" : "false");
+    sb_printf(b, ",\"share\":%s,\"shareUrl\":", s->share ? "true" : "false"); sb_jstr(b, s->share_url);
+    sb_puts(b, ",\"shareLast\":"); sb_jnum(b, s->share_last);
+    sb_puts(b, ",\"shareStatus\":"); sb_jstr(b, s->share_status);
+    sb_printf(b, ",\"setupDone\":%s}", s->setup_done ? "true" : "false");
     pthread_mutex_unlock(&S.lock);
 }
 
@@ -400,8 +431,33 @@ static const char *post_settings(const char *body)
     }
     if ((v = json_str(j, "antenna"))) snprintf(s.antenna, sizeof s.antenna, "%s", v);
     if ((v = json_str(j, "place"))) snprintf(s.place, sizeof s.place, "%s", v);
+    if ((v = json_str(j, "receiver"))) {
+        if (strcmp(v, "auto") && !rx_find(v)) err = "Unknown receiver.";
+        else snprintf(s.receiver, sizeof s.receiver, "%s", v);
+    }
+    s.light = json_num(j, "light", s.light) != 0;
+    s.record = (int)fmax(0, fmin(2, json_num(j, "record", s.record)));
+    s.clips_mb = (int)fmax(20, fmin(100000, json_num(j, "clipsMB", s.clips_mb)));
+    s.transcribe = json_num(j, "transcribe", s.transcribe) != 0;
+    if ((v = json_str(j, "telegramToken")) && strcmp(v, "set")) {
+        for (const char *c = v; *c; c++) if (!(isalnum((unsigned char)*c) || *c == ':' || *c == '_' || *c == '-')) { err = "That Telegram token has characters a token never has."; break; }
+        if (!err) snprintf(s.tg_token, sizeof s.tg_token, "%s", v);
+    }
+    if ((v = json_str(j, "telegramChat"))) snprintf(s.tg_chat, sizeof s.tg_chat, "%s", v);
+    if ((v = json_str(j, "ntfyUrl"))) {
+        if (*v && strncmp(v, "https://", 8) && strncmp(v, "http://", 7)) err = "The ntfy address starts with https://, like https://ntfy.sh/your-topic.";
+        else snprintf(s.ntfy_url, sizeof s.ntfy_url, "%s", v);
+    }
+    s.alert_starred = json_num(j, "alertStarred", s.alert_starred) != 0;
+    s.alert_new_xmtr = json_num(j, "alertNewTransmitter", s.alert_new_xmtr) != 0;
+    s.alert_aircraft = json_num(j, "alertAircraft", s.alert_aircraft) != 0;
+    s.share = json_num(j, "share", s.share) != 0;
+    s.setup_done = json_num(j, "setupDone", s.setup_done) != 0;
+    if (s.share && !s.grid[0] && !err) err = "Sharing needs your grid square, so the map knows roughly where the receiver is.";
     if (!err) {
-        int replan = s.nscan != S.set.nscan || memcmp(s.scan, S.set.scan, sizeof s.scan) || s.gain != S.set.gain || s.ppm != S.set.ppm;
+        int replan = s.nscan != S.set.nscan || memcmp(s.scan, S.set.scan, sizeof s.scan) || s.gain != S.set.gain || s.ppm != S.set.ppm
+                     || s.light != S.set.light;
+        if (strcmp(s.receiver, S.set.receiver)) S.reopen = 1;
         if (json_get(j, "aircraftMinutes") && s.aircraft_minutes != S.set.aircraft_minutes) S.air_next = now_s() + 30;
         S.set = s;
         settings_save();
@@ -427,6 +483,99 @@ static const char *post_transmitter(const char *body)
     pthread_mutex_unlock(&S.lock);
     json_free(j);
     return err;
+}
+
+static const char *post_channel(const char *body)
+{
+    jval *j = json_parse(body);
+    double f = json_num(j, "freq", 0);
+    const char *err = "Unknown channel.";
+    pthread_mutex_lock(&S.lock);
+    channel_t *c = f > 0 ? channel_find(f) : NULL;
+    if (c) { c->alert = json_num(j, "starred", c->alert) != 0; S.dirty = 1; err = NULL; }
+    pthread_mutex_unlock(&S.lock);
+    json_free(j);
+    return err;
+}
+
+static int safe_clip_name(const char *n)
+{
+    if (!*n || n[0] == '/' || strstr(n, "..") || strlen(n) > 90) return 0;
+    for (const char *c = n; *c; c++)
+        if (!(isalnum((unsigned char)*c) || *c == '-' || *c == '_' || *c == '.' || *c == '/')) return 0;
+    return 1;
+}
+
+static const char *post_clip_delete(const char *body)
+{
+    jval *j = json_parse(body);
+    const char *f = json_str(j, "file");
+    const char *err = "Unknown recording.";
+    if (f && safe_clip_name(f)) {
+        pthread_mutex_lock(&S.lock);
+        if (clips_delete(f) == 0) err = NULL;
+        pthread_mutex_unlock(&S.lock);
+    }
+    json_free(j);
+    return err;
+}
+
+/* /clips/<day>/<file>.wav, with Range support so the audio player can seek */
+static void serve_clip(int fd, const char *name, const char *req)
+{
+    char p[1600];
+    struct stat st;
+    snprintf(p, sizeof p, "%s/clips/%s", S.dir, name);
+    int f = safe_clip_name(name) && strlen(name) > 4 && !strcmp(name + strlen(name) - 4, ".wav") ? open(p, O_RDONLY) : -1;
+    if (f < 0 || fstat(f, &st) != 0) {
+        if (f >= 0) close(f);
+        respond(fd, 404, "text/plain", "Not found", 9, NULL);
+        return;
+    }
+    size_t size = (size_t)st.st_size, a = 0, z = size ? size - 1 : 0;
+    int partial = 0;
+    const char *r = strcasestr(req, "\r\nRange: bytes=");
+    if (r && size) {
+        r += 17;
+        char *e;
+        unsigned long x = strtoul(r, &e, 10);
+        if (e != r && *e == '-') {
+            a = x < size ? x : size - 1;
+            if (e[1] >= '0' && e[1] <= '9') { unsigned long y = strtoul(e + 1, NULL, 10); z = y < size ? y : size - 1; }
+            if (z < a) z = a;
+            partial = 1;
+        }
+    }
+    size_t len = size ? z - a + 1 : 0;
+    char head[512];
+    int n = snprintf(head, sizeof head, "HTTP/1.1 %s\r\nContent-Type: audio/wav\r\nContent-Length: %zu\r\nAccept-Ranges: bytes\r\n",
+                     partial ? "206 Partial Content" : "200 OK", len);
+    if (partial) n += snprintf(head + n, sizeof head - (size_t)n, "Content-Range: bytes %zu-%zu/%zu\r\n", a, z, size);
+    n += snprintf(head + n, sizeof head - (size_t)n, "Cache-Control: max-age=3600\r\nConnection: close\r\n\r\n");
+    send_all(fd, head, (size_t)n);
+    lseek(f, (off_t)a, SEEK_SET);
+    char buf[65536];
+    while (len) {
+        ssize_t got = read(f, buf, len < sizeof buf ? len : sizeof buf);
+        if (got <= 0) break;
+        send_all(fd, buf, (size_t)got);
+        len -= (size_t)got;
+    }
+    close(f);
+}
+
+static void url_decode(char *s)
+{
+    char *o = s;
+    for (; *s; s++) {
+        if (*s == '+') *o++ = ' ';
+        else if (*s == '%' && isxdigit((unsigned char)s[1]) && isxdigit((unsigned char)s[2])) {
+            char h[3] = { s[1], s[2], 0 };
+            *o++ = (char)strtol(h, NULL, 16);
+            s += 2;
+        } else *o++ = *s;
+    }
+    *o = 0;
 }
 
 static void send_export(int fd, const char *name, const char *type, void (*fn)(sbuf *))
@@ -488,8 +637,16 @@ static void *conn_main(void *arg)
 
     char method[8] = "", path[512] = "";
     sscanf(req.s, "%7s %511s", method, path);
-    char *q = strchr(path, '?');
-    if (q) *q = 0;
+    char *q = strchr(path, '?'), query[256] = "";
+    if (q) {
+        *q = 0;
+        const char *qp = strstr(q + 1, "q=");
+        if (qp && (qp == q + 1 || qp[-1] == '&')) {
+            snprintf(query, sizeof query, "%s", qp + 2);
+            char *amp = strchr(query, '&'); if (amp) *amp = 0;
+            url_decode(query);
+        }
+    }
     const char *body = req.s + head_end;
 
     if (!strcmp(method, "GET")) {
@@ -497,9 +654,14 @@ static void *conn_main(void *arg)
         if (!strcmp(path, "/api/live")) { api_live(&b); respond_json(fd, &b); }
         else if (!strcmp(path, "/api/history")) { api_history(&b); respond_json(fd, &b); }
         else if (!strcmp(path, "/api/settings")) { api_settings(&b); respond_json(fd, &b); }
+        else if (!strcmp(path, "/api/clips")) {
+            pthread_mutex_lock(&S.lock); clips_json(&b, query, 300); pthread_mutex_unlock(&S.lock);
+            respond_json(fd, &b);
+        }
+        else if (!strncmp(path, "/clips/", 7)) serve_clip(fd, path + 7, req.s);
         else if (!strcmp(path, "/export/activity.json")) send_export(fd, "activity.json", "application/json", export_activity);
         else if (!strcmp(path, "/export/spectrum-summary.json")) send_export(fd, "spectrum-summary.json", "application/json", export_summary);
-        else if (!strcmp(path, "/export/dataset.csv")) send_export(fd, "wavedesk-dataset.csv", "text/csv", export_csv);
+        else if (!strcmp(path, "/export/dataset.csv")) send_export(fd, "waveglass-dataset.csv", "text/csv", export_csv);
         else if (!strcmp(path, "/export/transmissions.csv")) send_export(fd, "transmissions.csv", "text/csv", export_transmissions_csv);
         else if (!strcmp(path, "/export/aircraft.csv")) send_export(fd, "aircraft.csv", "text/csv", export_aircraft_csv);
         else serve_static(fd, path);
@@ -508,6 +670,10 @@ static void *conn_main(void *arg)
         const char *err = "Unknown request.";
         if (!strcmp(path, "/api/settings")) err = post_settings(body);
         else if (!strcmp(path, "/api/transmitter")) err = post_transmitter(body);
+        else if (!strcmp(path, "/api/channel")) err = post_channel(body);
+        else if (!strcmp(path, "/api/clip-delete")) err = post_clip_delete(body);
+        else if (!strcmp(path, "/api/alert-test")) { static char e[200]; err = notify_test(e, sizeof e) ? e : NULL; }
+        else if (!strcmp(path, "/api/atlas-send")) { atlas_upload_now(); err = NULL; }
         sbuf b; sb_init(&b);
         if (err) { sb_puts(&b, "{\"error\":"); sb_jstr(&b, err); sb_puts(&b, "}"); respond(fd, 400, "application/json", b.s, b.len, NULL); }
         else { sb_puts(&b, "{\"ok\":true}"); respond_json(fd, &b); }

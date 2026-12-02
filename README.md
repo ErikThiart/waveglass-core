@@ -91,9 +91,15 @@ msi_stop_rx(dev);
 msi_close(dev);
 ```
 
-## Wavedesk Station: an always-on radio logger
+## Waveglass Station: an always-on radio logger
 
-`station/` is a ready-made application for Linux: leave a computer running with the receiver plugged in, and it scans the bands around the clock, logs every transmission, learns when channels are busy, tells transmitters apart, reads FM station names and follows aircraft, all shown on a web dashboard you can open from your phone. `station/install.sh` sets it up; see [`station/README.md`](station/README.md).
+`station/` is a ready-made application for Linux and the Raspberry Pi: leave a computer running with a receiver plugged in (this driver's MSi2500, or an RTL-SDR dongle), and it scans the bands around the clock, logs every transmission, records and transcribes the channels you star, sends alerts to your phone, learns when channels are busy, tells transmitters apart, reads FM station names and follows aircraft, all shown on a web dashboard you can open from your phone. One line installs it:
+
+```bash
+curl -fsSL https://erikthiart.com/waveglass/station/get.sh | sh
+```
+
+See [`station/README.md`](station/README.md), including what has and hasn't been tried on real hardware.
 
 ## Use it from SDR++, GQRX, CubicSDR or GNU Radio
 

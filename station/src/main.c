@@ -18,6 +18,7 @@
 station_t S;
 volatile int g_quit;
 const char *g_webdir;
+const char *g_receiver;         /* -r: use this receiver whatever the settings say */
 
 double now_s(void)
 {
@@ -53,11 +54,12 @@ static int mkdirs(const char *path)
 
 static void usage(void)
 {
-    printf("Wavedesk Station %s: an always-on radio logger with a web dashboard\n\n"
+    printf(APP_NAME " %s: an always-on radio logger with a web dashboard\n\n"
            "  -p PORT     dashboard port (default 8457)\n"
            "  -l ADDR     address to listen on (default 0.0.0.0: this computer and the local network;\n"
            "              127.0.0.1 keeps it to this computer)\n"
-           "  -d DIR      where the history is kept (default ~/.local/share/wavedesk-station)\n"
+           "  -d DIR      where the history is kept (default ~/.local/share/" APP_ID ")\n"
+           "  -r RX       receiver: auto, msi2500, rtlsdr or sim (a built-in simulator, for trying it out)\n"
            "  -w DIR      serve the dashboard files from DIR instead of the built-in copy (development)\n"
            "  -V          version\n", STATION_VERSION);
 }
@@ -67,13 +69,14 @@ int main(int argc, char **argv)
     int port = 8457;
     const char *addr = "0.0.0.0", *dir = NULL;
     int c;
-    while ((c = getopt(argc, argv, "p:l:d:w:Vh")) != -1) {
+    while ((c = getopt(argc, argv, "p:l:d:w:r:Vh")) != -1) {
         switch (c) {
         case 'p': port = atoi(optarg); break;
         case 'l': addr = optarg; break;
         case 'd': dir = optarg; break;
         case 'w': g_webdir = optarg; break;
-        case 'V': printf("Wavedesk Station %s (driver %s)\n", STATION_VERSION, msi_version()); return 0;
+        case 'r': g_receiver = optarg; break;
+        case 'V': printf(APP_NAME " %s (driver %s)\n", STATION_VERSION, msi_version()); return 0;
         default: usage(); return c == 'h' ? 0 : 2;
         }
     }
@@ -82,17 +85,27 @@ int main(int argc, char **argv)
     if (dir) snprintf(S.dir, sizeof S.dir, "%s", dir);
     else {
         const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
-        if (xdg && *xdg) snprintf(S.dir, sizeof S.dir, "%s/wavedesk-station", xdg);
-        else snprintf(S.dir, sizeof S.dir, "%s/.local/share/wavedesk-station", home ? home : ".");
+        char base[900];
+        if (xdg && *xdg) snprintf(base, sizeof base, "%s", xdg);
+        else snprintf(base, sizeof base, "%s/.local/share", home ? home : ".");
+        snprintf(S.dir, sizeof S.dir, "%s/" APP_ID, base);
+        /* carry the history over from the station's earlier name */
+        char old[1024];
+        snprintf(old, sizeof old, "%s/wavedesk-station", base);
+        struct stat st;
+        if (stat(S.dir, &st) != 0 && stat(old, &st) == 0 && rename(old, S.dir) == 0)
+            logmsg("moved the history from %s to %s", old, S.dir);
     }
+    umask(077);                     /* the history, recordings and alert tokens are private */
     if (mkdirs(S.dir) != 0) { logmsg("can't create %s: %s", S.dir, strerror(errno)); return 1; }
 
+    chmod(S.dir, 0700);
     week_hour_init();
     S.started = now_s();
     S.activity = ACT_STARTING;
     snprintf(S.detail, sizeof S.detail, "Starting");
     logbook_load();
-    logmsg("Wavedesk Station %s, driver %s, data in %s", STATION_VERSION, msi_version(), S.dir);
+    logmsg(APP_NAME " %s, driver %s, data in %s", STATION_VERSION, msi_version(), S.dir);
 
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
@@ -101,6 +114,8 @@ int main(int argc, char **argv)
     sigaction(SIGTERM, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
 
+    clips_init();
+    notify_start();
     radio_start();
     int r = web_serve(addr, port);
     g_quit = 1;

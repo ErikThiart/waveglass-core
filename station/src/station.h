@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: MIT */
 /* Copyright (c) 2026 Erik Thiart */
 /*
- * Wavedesk Station: an always-on radio logger for Linux. It scans the bands
+ * Waveglass Station: an always-on radio logger for Linux. It scans the bands
  * with an msi2500 receiver, keeps a log of what it hears, learns when each
  * channel is busy, tells transmitters apart, reads FM station names and
  * follows aircraft, and shows all of it on a web dashboard.
  *
- * The activity history is stored in the same file format as the Wavedesk Mac
- * app (activity.json), so it can be carried over, and it exports the Wavedesk
- * Atlas spectrum summary (wavedesk.spectrum-summary/1) and dataset CSV.
+ * The activity history is stored in the same file format as the Waveglass Mac
+ * app (activity.json), so it can be carried over, and it exports the Waveglass
+ * Atlas spectrum summary (waveglass.spectrum-summary/1) and dataset CSV.
  */
 #ifndef STATION_H
 #define STATION_H
@@ -18,7 +18,17 @@
 
 #include "json.h"
 
-#define STATION_VERSION "0.1.0"
+#define STATION_VERSION "0.2.0"
+
+/* The product's name in one place (Waveglass). APP_ID names
+   the program, its data folder and its service; the Makefile and install.sh pass
+   their own copy, so change it there too. */
+#ifndef APP_NAME
+#define APP_NAME "Waveglass Station"
+#endif
+#ifndef APP_ID
+#define APP_ID "waveglass-station"
+#endif
 #define WEEK_HOURS 168
 
 /* ---- bands (the same presets as the Mac app) ---- */
@@ -148,6 +158,17 @@ typedef struct {
     double updated;
 } panorama_t;
 
+/* A recorded transmission. */
+typedef struct {
+    char   file[96];            /* under clips/ */
+    double start, dur, freq;
+    char   band[12];
+    int    mode;
+    float  snr;
+    int    state;               /* 0 waiting to be transcribed, 1 done, 2 no transcript */
+    char  *text;
+} clip_t;
+
 /* Settings, changed from the dashboard. */
 typedef struct {
     char   scan[16][12];        /* enabled band ids */
@@ -161,9 +182,26 @@ typedef struct {
     char   antenna[64];
     char   contributor[40];     /* random UUID */
     char   place[64];           /* the receiver's nickname */
+    char   receiver[12];        /* "auto", "msi2500", "rtlsdr", "sim" */
+    int    light;               /* lighter scanning for small computers */
+    int    record;              /* record transmissions: 0 off, 1 starred channels, 2 all voice */
+    int    clips_mb;            /* space for recordings */
+    int    transcribe;
+    char   whisper[512];        /* whisper.cpp program and model (found automatically if empty) */
+    char   whisper_model[512];
+    /* alerts */
+    char   tg_token[128], tg_chat[48];
+    char   ntfy_url[200];
+    int    alert_starred, alert_new_xmtr, alert_aircraft;
+    /* Waveglass Atlas */
+    int    share;
+    char   share_url[200];
+    double share_last;
+    char   share_status[160];
+    int    setup_done;
 } settings_t;
 
-typedef enum { ACT_STARTING = 0, ACT_NO_RECEIVER, ACT_SCANNING, ACT_FM_NAMES, ACT_AIRCRAFT, ACT_ERROR } activity_t;
+typedef enum { ACT_STARTING = 0, ACT_NO_RECEIVER, ACT_SCANNING, ACT_FM_NAMES, ACT_AIRCRAFT, ACT_ERROR, ACT_RECORDING } activity_t;
 
 typedef struct {
     pthread_mutex_t lock;
@@ -201,6 +239,12 @@ typedef struct {
     double       next_fm, fm_now;
     uint64_t     samples_lost;
     int          plan_changed;
+    int          reopen;            /* receiver choice changed */
+    char         rx_label[64], rx_hardware[32];
+    double       scan_rate;
+    double       voice_min_bw;      /* narrower is a carrier, not a voice (Hz) */
+    double       rec_freq, rec_start;
+    clip_t      *clips; int nclips, capclips;
 } station_t;
 
 extern station_t S;
@@ -229,6 +273,22 @@ void   export_aircraft_csv(sbuf *b);
 channel_t *channel_find(double f);
 double     band_profile(const char *band, int h);     /* busy fraction, -1 = not scanned */
 double     channel_profile(const channel_t *c, int h);
+
+void   logbook_extend(double f, double start, double end);
+
+/* clips.c: recordings and transcripts */
+void   clips_init(void);
+int    clips_new_path(double t, double f, char *path, size_t n, char *name, size_t nn);
+void   clips_add(const char *name, double start, double dur, double freq, const char *band, int mode, float snr);
+void   clips_json(sbuf *b, const char *query, int limit);       /* caller holds the lock */
+int    clips_delete(const char *name);
+const char *whisper_status(void);
+
+/* notify.c: phone alerts and the Atlas upload */
+void   notify_start(void);
+void   notify_send(const char *title, const char *body);   /* queues; returns at once */
+int    notify_test(char *err, size_t n);
+void   atlas_upload_now(void);
 
 /* radio.c */
 void  radio_start(void);

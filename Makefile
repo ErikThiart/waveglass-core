@@ -173,12 +173,12 @@ $(BUILD)/soapy/libmsi2500Support.so: soapy/SoapyMSi2500.cpp $(SRCS) include/msi2
 
 .PHONY: bench all test hwtest install uninstall dist clean soapy
 
-# Wavedesk Station: always-on logger with a web dashboard (Linux; see station/README.md)
+# Waveglass Station: always-on logger with a web dashboard (Linux; see station/README.md)
 STATION_SRCS := $(wildcard station/src/*.c)
 STATION_WEB  := $(wildcard station/web/*)
-$(BUILD)/wavedesk-station: $(STATION_SRCS) station/src/*.h $(STATION_WEB) $(STATIC)
+$(BUILD)/waveglass-station: $(STATION_SRCS) station/src/*.h $(STATION_WEB) $(STATIC)
 	$(CC) $(ALL_CFLAGS) -Wno-conversion -Wno-double-promotion -Wno-pedantic -DWEB_DIR='"station/web"' \
-	  $(LDFLAGS) -o $@ $(STATION_SRCS) $(STATIC) $(LDLIBS)
+	  $(LDFLAGS) -o $@ $(STATION_SRCS) $(STATIC) $(LDLIBS) -ldl
 
-station: $(BUILD)/wavedesk-station
+station: $(BUILD)/waveglass-station
 .PHONY: station

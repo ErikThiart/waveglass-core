@@ -61,6 +61,24 @@ jobs:
             LD_LIBRARY_PATH=$PWD/stage/usr/local/lib /tmp/consumer
           fi
 
+  station:
+    name: Waveglass Station (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux x86_64, os: ubuntu-24.04 }
+          - { name: Raspberry Pi 4/5 class arm64, os: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Dependencies
+        run: sudo apt-get update && sudo apt-get install -y libusb-1.0-0-dev pkg-config librtlsdr-dev
+      - name: Build (warnings are errors)
+        run: make station CFLAGS="-O2 -g -Werror"
+      - name: Simulator smoke test (scanner, recording, aircraft, API, exports)
+        run: station/tests/smoke.sh build/waveglass-station
+
   soapysdr:
     name: SoapySDR module (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

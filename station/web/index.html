@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#090C13">
-<title>Wavedesk Station</title>
+<title>Waveglass Station</title>
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 </head>
@@ -13,7 +13,7 @@
   <div class="brand">
     <img src="/icon.svg" alt="" width="28" height="28">
     <div>
-      <div class="brand-name">Wavedesk Station</div>
+      <div class="brand-name" id="app-name">Waveglass Station</div>
       <div class="brand-sub" id="place">Radio logger</div>
     </div>
   </div>
@@ -23,6 +23,7 @@
 <nav class="tabs" id="tabs">
   <button data-tab="now" class="on">Now</button>
   <button data-tab="activity">Activity</button>
+  <button data-tab="recordings">Recordings</button>
   <button data-tab="busy">Busy times</button>
   <button data-tab="transmitters">Transmitters</button>
   <button data-tab="fm">FM stations</button>
@@ -74,6 +75,16 @@
     </div>
   </section>
 
+  <!-- RECORDINGS -->
+  <section id="tab-recordings" class="tab">
+    <div class="card">
+      <div class="card-head"><h2>Recordings</h2><span class="hint" id="rec-hint"></span></div>
+      <div class="search"><input type="search" id="rec-q" placeholder="Search what was said, a frequency or a band" autocomplete="off"></div>
+      <div id="rec-note" class="note" hidden></div>
+      <div id="clips" class="list"></div>
+    </div>
+  </section>
+
   <!-- BUSY TIMES -->
   <section id="tab-busy" class="tab">
     <div class="card">
@@ -93,7 +104,7 @@
   <section id="tab-transmitters" class="tab">
     <div class="card explain">
       <h2>Telling radios apart</h2>
-      <p>Every radio's crystal is a little off frequency, each by its own amount, and a radio on a hill arrives at about the same strength every time. Wavedesk Station uses those two clues to tell the regular transmitters on each channel apart, and gives them letters: A, B, C. Give one a name once you know who it is.</p>
+      <p>Every radio's crystal is a little off frequency, each by its own amount, and a radio on a hill arrives at about the same strength every time. The station uses those two clues to tell the regular transmitters on each channel apart, and gives them letters: A, B, C. Give one a name once you know who it is.</p>
     </div>
     <div id="xmtrs"></div>
   </section>
@@ -128,6 +139,53 @@
     <div class="card">
       <div class="card-head"><h2>What to listen to</h2><span class="hint">changes apply within a second</span></div>
       <div id="band-toggles" class="toggles"></div>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <div class="card-head"><h2>Receiver</h2><span class="hint" id="rx-now"></span></div>
+        <label class="row-set">
+          <span><b>Which receiver</b><br><small>Automatic picks whichever is plugged in. Changing it restarts listening.</small></span>
+          <select id="s-rx"></select>
+        </label>
+        <label class="row-set">
+          <span><b>Light scanning</b><br><small>Scans more slowly with less computing. On by default on a Raspberry Pi.</small></span>
+          <input type="checkbox" id="s-light" class="switch">
+        </label>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Recording</h2><span class="hint" id="whisper-state"></span></div>
+        <label class="row-set">
+          <span><b>Record transmissions</b><br><small>Star a channel (on the Now or Busy times page) to record it. Recording pauses scanning while someone talks.</small></span>
+          <select id="s-record"><option value="0">Off</option><option value="1">Starred channels</option><option value="2">Every voice channel</option></select>
+        </label>
+        <label class="row-set">
+          <span><b>Write down what was said</b><br><small>Transcripts by whisper.cpp, on this computer. Nothing is sent anywhere.</small></span>
+          <input type="checkbox" id="s-transcribe" class="switch">
+        </label>
+        <label class="row-set">
+          <span><b>Space for recordings</b><br><small>The oldest are removed when it fills.</small></span>
+          <select id="s-clipsmb"><option value="100">100 MB</option><option value="500">500 MB</option><option value="2000">2 GB</option><option value="10000">10 GB</option></select>
+        </label>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <div class="card-head"><h2>Alerts on your phone</h2></div>
+        <p class="hint" style="margin-top:0">Use either or both. <b>ntfy</b> is the simplest: install the ntfy app, subscribe to a long random topic name, and paste its address here. For <b>Telegram</b>, make a bot with @BotFather and get your chat id from @userinfobot.</p>
+        <label class="row-set col"><span><b>ntfy address</b></span><input type="url" id="s-ntfy" placeholder="https://ntfy.sh/my-radio-k3x9q"></label>
+        <label class="row-set col"><span><b>Telegram bot token</b></span><input type="password" id="s-tgtoken" placeholder="123456:ABC…" autocomplete="off"></label>
+        <label class="row-set col"><span><b>Telegram chat id</b></span><input type="text" id="s-tgchat" placeholder="12345678"></label>
+        <label class="row-set"><span><b>A starred channel comes on air</b></span><input type="checkbox" id="s-al-star" class="switch"></label>
+        <label class="row-set"><span><b>A new regular transmitter is found</b></span><input type="checkbox" id="s-al-xmtr" class="switch"></label>
+        <label class="row-set"><span><b>An aircraft is heard for the first time</b></span><input type="checkbox" id="s-al-air" class="switch"></label>
+        <div class="actions"><button class="btn" id="save-alerts">Save</button><button class="btn ghost" id="test-alert" type="button">Send a test</button><span id="alert-msg" class="hint"></span></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Waveglass Atlas</h2></div>
+        <p class="hint" style="margin-top:0">Atlas is a community map of how busy the radio bands are, and an open research dataset. Sharing sends a small summary once a week: which channels are busy at which hours, with your grid square. No recordings, transcripts, names or exact times.</p>
+        <label class="row-set"><span><b>Share a weekly summary</b><br><small id="share-state"></small></span><input type="checkbox" id="s-share" class="switch"></label>
+        <div class="actions"><button class="btn ghost" id="share-now" type="button">Send now</button><a class="link" href="/export/spectrum-summary.json" target="_blank">See exactly what is sent</a></div>
+      </div>
     </div>
     <div class="grid2">
       <div class="card">
@@ -180,11 +238,11 @@
       <div class="card-head"><h2>Take the data with you</h2></div>
       <div class="exports">
         <a class="export" href="/export/activity.json" download>
-          <b>History for the Wavedesk Mac app</b>
+          <b>History for the Waveglass Mac app</b>
           <small>activity.json: channels, busy times, transmitters and FM names, in the Mac app's own format.</small>
         </a>
         <a class="export" href="/export/spectrum-summary.json" download>
-          <b>Spectrum summary for Wavedesk Atlas</b>
+          <b>Spectrum summary for Waveglass Atlas</b>
           <small>The anonymous summary the community map and research dataset use. No times, recordings or names.</small>
         </a>
         <a class="export" href="/export/dataset.csv" download>
@@ -207,6 +265,28 @@
 
 <footer class="foot"><span id="foot"></span></footer>
 <div id="toast" class="toast" hidden></div>
+
+<div id="setup" class="setup" hidden>
+  <div class="setup-card">
+    <img src="/icon.svg" alt="" width="44" height="44">
+    <h1>Welcome to <span class="app-name">Waveglass Station</span></h1>
+    <p>It listens to the radio around you day and night, and keeps a log of what it hears. Three quick choices and it's ready. You can change any of them later in Settings.</p>
+    <div class="setup-step">
+      <b>1. Give it a name</b>
+      <input type="text" id="su-place" maxlength="60" placeholder="Kitchen window">
+    </div>
+    <div class="setup-step">
+      <b>2. What should it listen to?</b>
+      <div id="su-bands" class="su-bands"></div>
+    </div>
+    <div class="setup-step">
+      <b>3. Record what people say?</b>
+      <select id="su-record"><option value="1">Only channels I star</option><option value="2">Every voice channel</option><option value="0">Don't record</option></select>
+      <small id="su-rx"></small>
+    </div>
+    <div class="actions"><button class="btn" id="su-done">Start listening</button></div>
+  </div>
+</div>
 <script src="/app.js"></script>
 </body>
 </html>

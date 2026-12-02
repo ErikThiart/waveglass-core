@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* Copyright (c) 2026 Erik Thiart */
-/* The listening presets, the same as the Wavedesk Mac app (Sources/Engine/Presets.swift). */
+/* The listening presets, the same as the Waveglass Mac app (Sources/Engine/Presets.swift). */
 #include "station.h"
 
 #include <math.h>
@@ -59,7 +59,7 @@ double band_snap(const band_t *b, double f)
     if (b->step <= 0) return f;
     double base = 0;
     for (int r = 0; r < b->nranges; r++)
-        if (f >= b->ranges[r][0] && f <= b->ranges[r][1]) { base = b->ranges[r][0]; break; }
+        if (f >= b->ranges[r][0] - b->step / 2 && f <= b->ranges[r][1] + b->step / 2) { base = b->ranges[r][0]; break; }
     return base + round((f - base) / b->step) * b->step;
 }
 

@@ -3,7 +3,7 @@
 /*
  * The activity history: when each channel and band is busy, every transmission
  * of the last week, transmitter fingerprints, FM station names and the aircraft
- * log. It is a port of the Wavedesk Mac app's ActivityLog and TransmitterBook,
+ * log. It is a port of the Waveglass Mac app's ActivityLog and TransmitterBook,
  * and it is stored in the same activity.json format, so the Mac app can open it.
  */
 #define _GNU_SOURCE
@@ -219,7 +219,16 @@ static void xm_observe(const heard_t *h, double date, double dt)
         t->samples++;
         t->mode = h->mode;
         t->onair[hour] += dt;
+        int was = xm_established(t);
         if (fresh) t->transmissions++;
+        if (!was && t->transmissions >= 3 && t->samples >= 4 && S.set.alert_new_xmtr) {
+            const band_t *bd = band_by_id(t->band);
+            char ti[96], body[200];
+            snprintf(ti, sizeof ti, "New regular on %.4f MHz", t->channel / 1e6);
+            snprintf(body, sizeof body, "Transmitter %s on %s has now been heard 3 times (%s).", t->tag, bd ? bd->name : t->band,
+                     sqrt(t->level_var) < 3 ? "steady strength, likely a fixed station" : "strength varies");
+            notify_send(ti, body);
+        }
         t->last = date;
         if (!t->ndays || strcmp(t->days[t->ndays - 1], day)) {
             if (t->ndays == 120) { memmove(t->days[0], t->days[1], sizeof t->days[0] * 119); t->ndays--; }
@@ -341,6 +350,21 @@ void logbook_record_sweep(double now, double duration, const char (*bands)[12], 
         } else {
             txn_append(c, now, now);
             c->count++;
+            /* one alert per quiet spell: not again until the channel has been quiet for 10 minutes */
+            int fresh = c->ntx < 2 || now - c->tx[c->ntx - 2].end > 600;
+            if (c->alert && S.set.alert_starred && fresh) {
+                const band_t *bd = band_by_id(c->band);
+                char t[96], body[200];
+                snprintf(t, sizeof t, "%.4f MHz is on air", c->freq / 1e6);
+                char gap[48] = "";
+                if (c->ntx >= 2) {
+                    double q = now - c->tx[c->ntx - 2].end;
+                    if (q < 7200) snprintf(gap, sizeof gap, " The first in %.0f minutes.", q / 60);
+                    else snprintf(gap, sizeof gap, " The first in %.0f hours.", q / 3600);
+                }
+                snprintf(body, sizeof body, "%s, %s. Call %d on this channel.%s", bd ? bd->name : c->band, mode_friendly(c->mode), c->count, gap);
+                notify_send(t, body);
+            }
         }
         c->last = now;
         xm_observe(x, now, dt);
@@ -355,6 +379,19 @@ void logbook_record_sweep(double now, double duration, const char (*bands)[12], 
         for (int k = 0; k < nbusy; k++) if (!strcmp(busy[k], p)) isbusy = 1;
         if (isbusy || (!strcmp(p, "*") && nbusy)) b->busy[h] += dt;
     }
+    S.dirty = 1;
+}
+
+void logbook_extend(double f, double start, double end)
+{
+    channel_t *c = channel_find(f);
+    if (!c || end <= start) return;
+    if (c->ntx && c->tx[c->ntx - 1].end >= start - JOIN_GAP) {
+        double from = fmax(c->tx[c->ntx - 1].end, start);
+        if (end > c->tx[c->ntx - 1].end) c->tx[c->ntx - 1].end = end;
+        if (end > from) c->onair[week_hour(start)] += end - from;
+    }
+    if (end > c->last) c->last = end;
     S.dirty = 1;
 }
 
@@ -391,6 +428,15 @@ void logbook_plane(const aircraft_t *a, int new_session)
         memset(p, 0, sizeof *p);
         p->icao = a->icao;
         p->first = a->first;
+        if (new_session && S.set.alert_aircraft) {
+            static double last_alert;
+            if (a->last - last_alert > 300) {
+                last_alert = a->last;
+                char body[120];
+                snprintf(body, sizeof body, "Aircraft %06X is in range of your receiver for the first time.", a->icao);
+                notify_send("New aircraft", body);
+            }
+        }
     }
     if (a->callsign[0]) snprintf(p->callsign, sizeof p->callsign, "%s", a->callsign);
     p->last = a->last;
@@ -421,7 +467,7 @@ static void put_hours(sbuf *b, const double *v)
 
 void export_activity(sbuf *b)
 {
-    sb_puts(b, "{\"version\":1,\"app\":\"Wavedesk Station " STATION_VERSION "\",\"channels\":[");
+    sb_puts(b, "{\"version\":1,\"app\":\"" APP_NAME " " STATION_VERSION "\",\"channels\":[");
     for (int i = 0; i < S.nch; i++) {
         channel_t *c = &S.ch[i];
         sb_puts(b, "{\"frequency\":"); sb_jnum(b, c->freq);
@@ -506,6 +552,20 @@ void settings_save(void)
     sb_puts(&b, ",\n  \"antenna\": "); sb_jstr(&b, s->antenna);
     sb_puts(&b, ",\n  \"place\": "); sb_jstr(&b, s->place);
     sb_puts(&b, ",\n  \"contributor\": "); sb_jstr(&b, s->contributor);
+    sb_puts(&b, ",\n  \"receiver\": "); sb_jstr(&b, s->receiver);
+    sb_printf(&b, ",\n  \"light\": %s,\n  \"record\": %d,\n  \"clipsMB\": %d,\n  \"transcribe\": %s",
+              s->light ? "true" : "false", s->record, s->clips_mb, s->transcribe ? "true" : "false");
+    sb_puts(&b, ",\n  \"whisper\": "); sb_jstr(&b, s->whisper);
+    sb_puts(&b, ",\n  \"whisperModel\": "); sb_jstr(&b, s->whisper_model);
+    sb_puts(&b, ",\n  \"telegramToken\": "); sb_jstr(&b, s->tg_token);
+    sb_puts(&b, ",\n  \"telegramChat\": "); sb_jstr(&b, s->tg_chat);
+    sb_puts(&b, ",\n  \"ntfyUrl\": "); sb_jstr(&b, s->ntfy_url);
+    sb_printf(&b, ",\n  \"alertStarred\": %s,\n  \"alertNewTransmitter\": %s,\n  \"alertAircraft\": %s",
+              s->alert_starred ? "true" : "false", s->alert_new_xmtr ? "true" : "false", s->alert_aircraft ? "true" : "false");
+    sb_printf(&b, ",\n  \"share\": %s,\n  \"shareUrl\": ", s->share ? "true" : "false"); sb_jstr(&b, s->share_url);
+    sb_puts(&b, ",\n  \"shareLast\": "); sb_jnum(&b, s->share_last);
+    sb_puts(&b, ",\n  \"shareStatus\": "); sb_jstr(&b, s->share_status);
+    sb_printf(&b, ",\n  \"setupDone\": %s", s->setup_done ? "true" : "false");
     sb_puts(&b, "\n}\n");
     char p[1100]; path_in(p, sizeof p, "settings.json");
     write_file_atomic(p, b.s, b.len);
@@ -566,6 +626,15 @@ static void load_settings(void)
     s->threshold = 12;
     s->aircraft_minutes = 1;
     s->fm_names = 1;
+    snprintf(s->receiver, sizeof s->receiver, "auto");
+#if defined(__aarch64__) || defined(__arm__)
+    s->light = 1;                   /* Raspberry Pi and similar */
+#endif
+    s->record = 1;
+    s->clips_mb = 500;
+    s->transcribe = 1;
+    s->alert_starred = 1;
+    snprintf(s->share_url, sizeof s->share_url, "https://erikthiart.com/waveglass/atlas/contribute.php");
 
     char p[1100]; path_in(p, sizeof p, "settings.json");
     char *txt = read_file(p, NULL);
@@ -587,6 +656,25 @@ static void load_settings(void)
         if ((v = json_str(j, "antenna"))) snprintf(s->antenna, sizeof s->antenna, "%s", v);
         if ((v = json_str(j, "place"))) snprintf(s->place, sizeof s->place, "%s", v);
         if ((v = json_str(j, "contributor"))) snprintf(s->contributor, sizeof s->contributor, "%s", v);
+        if ((v = json_str(j, "receiver"))) snprintf(s->receiver, sizeof s->receiver, "%s", v);
+        s->light = (int)json_num(j, "light", s->light);
+        s->record = (int)json_num(j, "record", s->record);
+        s->clips_mb = (int)json_num(j, "clipsMB", s->clips_mb);
+        s->transcribe = (int)json_num(j, "transcribe", s->transcribe);
+        if ((v = json_str(j, "whisper"))) snprintf(s->whisper, sizeof s->whisper, "%s", v);
+        if ((v = json_str(j, "whisperModel"))) snprintf(s->whisper_model, sizeof s->whisper_model, "%s", v);
+        if ((v = json_str(j, "telegramToken"))) snprintf(s->tg_token, sizeof s->tg_token, "%s", v);
+        if ((v = json_str(j, "telegramChat"))) snprintf(s->tg_chat, sizeof s->tg_chat, "%s", v);
+        if ((v = json_str(j, "ntfyUrl"))) snprintf(s->ntfy_url, sizeof s->ntfy_url, "%s", v);
+        s->alert_starred = (int)json_num(j, "alertStarred", s->alert_starred);
+        s->alert_new_xmtr = (int)json_num(j, "alertNewTransmitter", s->alert_new_xmtr);
+        s->alert_aircraft = (int)json_num(j, "alertAircraft", s->alert_aircraft);
+        s->share = (int)json_num(j, "share", s->share);
+        if ((v = json_str(j, "shareUrl"))) snprintf(s->share_url, sizeof s->share_url, "%s", v);
+        s->share_last = json_num(j, "shareLast", 0);
+        if ((v = json_str(j, "shareStatus"))) snprintf(s->share_status, sizeof s->share_status, "%s", v);
+        /* an existing station has been set up already, whatever the file says */
+        s->setup_done = (int)json_num(j, "setupDone", 1);
     }
     json_free(j);
     free(txt);
@@ -705,7 +793,7 @@ void logbook_load(void)
     last_save = now_s();
 }
 
-/* ---- Wavedesk Atlas summary and dataset ---- */
+/* ---- Waveglass Atlas summary and dataset ---- */
 
 static int tz_shift_hours(double now)
 {
@@ -754,7 +842,7 @@ void export_summary(sbuf *b)
     int tmp[WEEK_HOURS];
     char day[11];
 
-    sb_puts(b, "{\n  \"app\" : \"Wavedesk Station " STATION_VERSION "\",\n  \"bands\" : [");
+    sb_puts(b, "{\n  \"app\" : \"" APP_NAME " " STATION_VERSION "\",\n  \"bands\" : [");
     bandact_t *bl[24]; int nb = 0;
     for (int i = 0; i < S.nbands; i++) bl[nb++] = &S.bands[i];
     qsort(bl, (size_t)nb, sizeof bl[0], cmp_band);
@@ -805,7 +893,7 @@ void export_summary(sbuf *b)
     sb_printf(b, ",\n  \"period\" : {\"from\":\"%s\",\"scannedSeconds\":%ld,\"to\":\"%s\"}", dfrom, lround(scanned), day);
     sb_puts(b, ",\n  \"receiver\" : {");
     if (S.set.antenna[0]) { sb_puts(b, "\"antenna\":"); sb_jstr(b, S.set.antenna); sb_puts(b, ","); }
-    sb_puts(b, "\"hardware\":\"MSi2500 + MSi001\"},\n  \"schema\" : \"wavedesk.spectrum-summary/1\",\n  \"stations\" : [");
+    sb_puts(b, "\"hardware\":"); sb_jstr(b, S.rx_hardware[0] ? S.rx_hardware : "MSi2500 + MSi001"); sb_puts(b, "},\n  \"schema\" : \"waveglass.spectrum-summary/1\",\n  \"stations\" : [");
     /* stations by frequency */
     int order[128], no = 0;
     for (int i = 0; i < S.nst; i++) order[no++] = i;

@@ -1,38 +1,81 @@
 #!/bin/sh
-# Install Wavedesk Station for this user: build it, start it now and at every boot,
-# and add "Wavedesk Station" to the applications menu. No root needed.
+# Install Waveglass Station for this user: build it, start it now and at every boot,
+# and add "Waveglass Station" to the applications menu. No root needed.
 #
-#   station/install.sh            install or update
-#   station/install.sh --remove   stop it and remove it (the history is kept)
+#   station/install.sh                      install or update
+#   station/install.sh --with-transcripts   also build whisper.cpp and fetch a speech model
+#                                           (base.en, 142 MB; --with-transcripts=tiny for a 75 MB one)
+#   station/install.sh --remove             stop it and remove it (the history is kept)
 set -e
 cd "$(dirname "$0")/.."
 
-BIN="$HOME/.local/bin/wavedesk-station"
+ID=waveglass-station
+NAME="Waveglass Station"
+OLD=wavedesk-station                 # the station's earlier name
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/$ID"
+BIN="$HOME/.local/bin/$ID"
 UNIT_DIR="$HOME/.config/systemd/user"
-UNIT="$UNIT_DIR/wavedesk-station.service"
-APP="$HOME/.local/share/applications/wavedesk-station.desktop"
-ICON="$HOME/.local/share/icons/hicolor/scalable/apps/wavedesk-station.svg"
+UNIT="$UNIT_DIR/$ID.service"
+APP="$HOME/.local/share/applications/$ID.desktop"
+ICON="$HOME/.local/share/icons/hicolor/scalable/apps/$ID.svg"
 PORT=8457
+TRANSCRIPTS=""
 
-if [ "$1" = "--remove" ]; then
-    systemctl --user disable --now wavedesk-station 2>/dev/null || true
-    rm -f "$BIN" "$UNIT" "$APP" "$ICON"
-    systemctl --user daemon-reload
-    echo "Removed. The history is still in ~/.local/share/wavedesk-station."
-    exit 0
-fi
+for a in "$@"; do
+    case "$a" in
+    --remove)
+        systemctl --user disable --now "$ID" 2>/dev/null || true
+        rm -f "$BIN" "$UNIT" "$APP" "$ICON"
+        systemctl --user daemon-reload
+        echo "Removed. The history and recordings are still in $DATA."
+        exit 0 ;;
+    --with-transcripts) TRANSCRIPTS=base.en ;;
+    --with-transcripts=*) TRANSCRIPTS="${a#*=}"; case "$TRANSCRIPTS" in tiny|base|small) TRANSCRIPTS="$TRANSCRIPTS.en";; esac ;;
+    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    *) echo "Unknown option: $a"; exit 2 ;;
+    esac
+done
 
 echo "Building..."
 make -s all station >/dev/null
 
+# the earlier name: stop its service; the program moves its history over on first start
+if [ -f "$UNIT_DIR/$OLD.service" ]; then
+    echo "Replacing the earlier Wavedesk Station (the history comes along)."
+    systemctl --user disable --now "$OLD" 2>/dev/null || true
+    rm -f "$UNIT_DIR/$OLD.service" "$HOME/.local/bin/$OLD" "$HOME/.local/share/applications/$OLD.desktop" \
+          "$HOME/.local/share/icons/hicolor/scalable/apps/$OLD.svg"
+fi
+
 mkdir -p "$HOME/.local/bin" "$UNIT_DIR" "$(dirname "$APP")" "$(dirname "$ICON")"
-systemctl --user stop wavedesk-station 2>/dev/null || true
-install -m 755 build/wavedesk-station "$BIN"
+systemctl --user stop "$ID" 2>/dev/null || true
+install -m 755 "build/$ID" "$BIN"
 install -m 644 station/web/icon.svg "$ICON"
+
+if [ -n "$TRANSCRIPTS" ]; then
+    command -v cmake >/dev/null || { echo "Transcripts need cmake: sudo apt install cmake"; exit 1; }
+    W="$DATA/whisper"
+    SRC="$W/src"
+    mkdir -p "$W"
+    echo "Building whisper.cpp for transcripts (a few minutes; longer on a Raspberry Pi)..."
+    if [ -d "$SRC/.git" ]; then git -C "$SRC" pull -q --ff-only || true
+    else git clone -q --depth 1 https://github.com/ggml-org/whisper.cpp "$SRC"; fi
+    cmake -S "$SRC" -B "$SRC/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+          -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF >/dev/null
+    cmake --build "$SRC/build" -j "$(nproc)" --target whisper-cli >/dev/null
+    install -m 755 "$SRC/build/bin/whisper-cli" "$W/whisper-cli"
+    if [ ! -f "$W/ggml-$TRANSCRIPTS.bin" ]; then
+        echo "Downloading the $TRANSCRIPTS speech model..."
+        curl -fL --progress-bar -o "$W/ggml-$TRANSCRIPTS.bin.part" \
+             "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$TRANSCRIPTS.bin"
+        mv "$W/ggml-$TRANSCRIPTS.bin.part" "$W/ggml-$TRANSCRIPTS.bin"
+    fi
+    echo "Transcripts are ready."
+fi
 
 cat > "$UNIT" <<UNIT
 [Unit]
-Description=Wavedesk Station radio logger
+Description=$NAME radio logger
 After=network-online.target
 
 [Service]
@@ -48,25 +91,25 @@ UNIT
 cat > "$APP" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=Wavedesk Station
+Name=$NAME
 Comment=See what your radio has been hearing
 Exec=xdg-open http://localhost:$PORT/
-Icon=wavedesk-station
+Icon=$ID
 Categories=AudioVideo;HamRadio;Network;
 Terminal=false
 DESKTOP
 
 systemctl --user daemon-reload
-systemctl --user enable --now wavedesk-station >/dev/null 2>&1
+systemctl --user enable --now "$ID" >/dev/null 2>&1
 sleep 2
-if ! systemctl --user is-active --quiet wavedesk-station; then
-    echo "It didn't start. See: journalctl --user -u wavedesk-station"
+if ! systemctl --user is-active --quiet "$ID"; then
+    echo "It didn't start. See: journalctl --user -u $ID"
     exit 1
 fi
 
 echo
-echo "Wavedesk Station is running."
-echo "  On this computer:  http://localhost:$PORT/  (or Wavedesk Station in the applications menu)"
+echo "$NAME is running."
+echo "  On this computer:  http://localhost:$PORT/  (or $NAME in the applications menu)"
 for ip in $(hostname -I 2>/dev/null); do
     case "$ip" in *:*) ;; *) echo "  On your phone:     http://$ip:$PORT/  (same Wi-Fi)";; esac
 done

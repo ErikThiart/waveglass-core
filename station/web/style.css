@@ -1,4 +1,4 @@
-/* Wavedesk design system (docs/DESIGN.md in the Mac app), for the web. */
+/* Waveglass design system (shared with the Mac app), for the web. */
 :root {
   --ink: #090C13;
   --card: #131824;
@@ -184,10 +184,10 @@ table.t tr:last-child td { border-bottom: 0; }
 .row-set:first-of-type { border-top: 0; }
 .row-set.col { flex-direction: column; align-items: stretch; gap: 6px; }
 .row-set small { font-weight: normal; }
-input[type=text], input[type=number], select {
+input[type=text], input[type=number], input[type=url], input[type=password], select {
   background: var(--raised); border: 1px solid var(--stroke); border-radius: var(--r-m); padding: 8px 10px; min-width: 0;
 }
-input[type=text]:focus, input[type=number]:focus, select:focus { outline: 2px solid rgba(46,212,191,.5); outline-offset: 0; }
+input[type=text]:focus, input[type=number]:focus, input[type=url]:focus, input[type=password]:focus, select:focus { outline: 2px solid rgba(46,212,191,.5); outline-offset: 0; }
 select { min-width: 180px; }
 input[type=range] { accent-color: var(--teal); width: 160px; flex: none; }
 .inline { display: flex; gap: 8px; }
@@ -232,3 +232,38 @@ details.adv summary { cursor: pointer; color: var(--dim); padding: 10px 0 4px; f
   input[type=range] { width: 100%; }
   .brand-sub { display: none; }
 }
+
+/* recording, stars, search */
+.pill.rec .dot { background: var(--red); animation: pulse-red 1.4s infinite; }
+.pill.rec { color: var(--text); }
+@keyframes pulse-red { 0% { box-shadow: 0 0 0 0 rgba(250,92,92,.6); } 70% { box-shadow: 0 0 0 8px rgba(250,92,92,0); } 100% { box-shadow: 0 0 0 0 rgba(250,92,92,0); } }
+.star { background: none; border: 0; color: var(--faint); font-size: 18px; line-height: 1; padding: 4px 6px; cursor: pointer; border-radius: var(--r-s); }
+.star:hover { color: var(--amber); background: var(--raised); }
+.star.on { color: var(--amber); }
+.search { margin: 4px 0 10px; }
+.search input { width: 100%; background: var(--raised); border: 1px solid var(--stroke); border-radius: var(--r-m); padding: 10px 12px; outline: none; }
+.search input:focus { border-color: rgba(46,212,191,.6); }
+.note { background: rgba(250,184,64,.08); border: 1px solid rgba(250,184,64,.3); color: var(--dim); border-radius: var(--r-m); padding: 10px 12px; margin-bottom: 8px; font-size: 13px; }
+.note a { color: var(--teal); }
+.note code, .hint code { background: var(--raised); padding: 1px 5px; border-radius: 4px; font-size: 12px; }
+.row.clip { align-items: flex-start; padding: 12px 4px; }
+.row.clip .said { white-space: normal; color: var(--text); font-size: 14px; margin: 3px 0 6px; }
+.row.clip audio { width: 100%; max-width: 420px; height: 34px; }
+.faint { color: var(--faint); }
+mark { background: rgba(250,184,64,.35); color: inherit; border-radius: 3px; padding: 0 1px; }
+.side .link { font-size: 12px; }
+
+/* first run */
+.setup { position: fixed; inset: 0; background: rgba(5,7,12,.82); backdrop-filter: blur(6px); display: flex; align-items: flex-start; justify-content: center; overflow: auto; padding: 32px 16px; z-index: 50; }
+.setup[hidden] { display: none; }
+.setup-card { background: var(--card); border: 1px solid var(--stroke); border-radius: var(--r-l); padding: 28px; max-width: 620px; width: 100%; box-shadow: 0 30px 80px rgba(0,0,0,.5); }
+.setup-card img { border-radius: 10px; }
+.setup-card h1 { font-size: 22px; margin: 12px 0 6px; }
+.setup-step { margin-top: 20px; display: flex; flex-direction: column; gap: 8px; }
+.setup-step input[type=text], .setup-step select { background: var(--raised); border: 1px solid var(--stroke); border-radius: var(--r-m); padding: 10px 12px; }
+.su-bands { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px; }
+.su-band { display: flex; gap: 10px; align-items: center; background: var(--raised); border: 1px solid var(--stroke); border-radius: var(--r-m); padding: 8px 10px; cursor: pointer; }
+.su-band > span:not(.icon) { flex: 1; min-width: 0; }
+.su-band small { display: block; }
+.setup .actions { margin-top: 24px; }
+@media (max-width: 600px) { .setup-card { padding: 20px; } }
