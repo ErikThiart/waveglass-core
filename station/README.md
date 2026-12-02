@@ -1,19 +1,31 @@
 # Waveglass Station
 
-An always-on radio logger for Linux and the Raspberry Pi. Leave a computer running with a receiver plugged in, and Waveglass Station listens around the clock and shows what it heard on a web page you can open on that computer or on your phone.
+Waveglass Station turns a Linux computer or Raspberry Pi with a USB radio receiver into a logger that never switches off. It scans the bands about once a second, writes down every transmission it hears, and shows the results on a web page you can open on that computer or on your phone.
 
-What it does, on its own:
+![The Now page of the dashboard, running on the built-in simulated receiver](../docs/img/station-now.png)
 
-- **Scans** the bands you choose (FM radio, aircraft, marine, walkie-talkies, two-way radio, ham radio, shortwave) about once a second.
-- **Keeps a log** of every transmission it hears, with the time, the channel and how long it lasted.
-- **Records what people say** on the channels you star (or on every voice channel), and **writes it down** with [whisper.cpp](https://github.com/ggml-org/whisper.cpp), on the same computer. The recordings are searchable by what was said.
-- **Sends alerts to your phone** (ntfy or Telegram) when a starred channel comes on air, a new regular transmitter appears, or a new aircraft is heard.
-- **Learns when each channel is busy**, as a week-long chart of busy hours.
-- **Tells transmitters apart** on a channel by their small frequency error and their strength, and labels them A, B, C. You can name them.
+## Quick start
+
+On Linux or Raspberry Pi OS (64-bit), as your normal user, with the receiver plugged in:
+
+```bash
+curl -fsSL https://erikthiart.com/waveglass/station/get.sh | sh
+```
+
+It asks for your password once, to install the build tools and allow your user to use the receiver. It then builds the station, starts it, and prints the address to open on your phone, for example `http://192.168.1.20:8457/`. The first visit asks three things: a name for the station, which bands to listen to, and whether to record. No receiver yet? `-r sim` (under [Running it by hand](#running-it-by-hand)) runs the built-in simulator.
+
+## What it does
+
+- **Scans** the bands you pick: FM radio, aircraft, marine, walkie-talkies, two-way radio, ham radio and shortwave.
+- **Logs** every transmission with its time, channel and length.
+- **Records** calls on the channels you star (or on every voice channel) and, with [whisper.cpp](https://github.com/ggml-org/whisper.cpp), transcribes them on the same computer. You can search the transcripts.
+- **Alerts your phone** (ntfy or Telegram) when a starred channel comes on air, a new regular transmitter shows up, or a new aircraft is heard.
+- **Charts busy hours** for each channel over a week.
+- **Tells transmitters apart** on a channel by their small frequency error and their strength, and labels them A, B, C. You can rename them.
 - **Reads FM station names** and song titles (RDS).
-- **Follows aircraft** a minute in every ten on 1090 MHz (ADS-B), with a map when they send positions.
-- **Shares a weekly summary** with the Waveglass Atlas map, if you turn it on: busy hours per channel and your grid square, nothing else.
-- **Exports** its history for the Waveglass Mac app, and the anonymous summary and table used by Waveglass Atlas and the research dataset.
+- **Follows aircraft** on 1090 MHz (ADS-B) for one minute in every ten, and puts them on a map when they send positions.
+- **Shares a weekly summary** with the Waveglass Atlas map if you turn it on: busy hours per channel and your grid square, nothing else.
+- **Exports** its history for the Waveglass Mac app, plus CSV tables.
 
 ## Receivers
 
@@ -37,19 +49,13 @@ The station picks whichever receiver is plugged in (the MSi2500 first). Settings
 
 ### One line
 
-On Linux or Raspberry Pi OS (64-bit), as your normal user:
-
-```bash
-curl -fsSL https://erikthiart.com/waveglass/station/get.sh | sh
-```
-
-Add transcripts (builds whisper.cpp and downloads a 142 MB speech model; a few minutes, longer on a Pi):
+The quick start above. To add transcripts as well (it builds whisper.cpp and downloads a 142 MB speech model, which takes a few minutes, longer on a Pi):
 
 ```bash
 curl -fsSL https://erikthiart.com/waveglass/station/get.sh | sh -s -- --with-transcripts
 ```
 
-It asks for your password once, to install the build tools and let your user use the receivers. It then downloads the source to `~/waveglass-core`, builds it, starts it and prints the address to open on your phone. Run it again any time to update.
+The source goes to `~/waveglass-core`. Run the same line again any time to update.
 
 ### From the source
 
@@ -82,7 +88,7 @@ With whisper.cpp installed (`--with-transcripts`), each recording is written dow
 
 The station looks for whisper.cpp in its data folder (`whisper/whisper-cli` and a `ggml-*.bin` model), then on the `PATH` (`whisper-cli`), and for models in `~/whisper.cpp/models/`.
 
-Recording means listening to what people say. In many countries it is legal to receive any radio transmission but not to share or act on what you hear in private communications. Keep recordings to yourself.
+**Check the law where you live first.** Recording means keeping what people say. The rules on receiving radio traffic, and on recording, transcribing or sharing it, differ from country to country. In many places broadcast, amateur and aircraft signals are fine to receive, but private calls may not be recorded or passed on. Keep recordings to yourself.
 
 ## Alerts
 
@@ -137,8 +143,6 @@ station/tests/smoke.sh build/waveglass-station                                 #
 `-r` picks the receiver (`auto`, `msi2500`, `rtlsdr`, `sim`) whatever the settings say. `-w station/web` serves the dashboard files from the folder instead of the copy built into the program, for working on the page. Logs go to standard error, or `journalctl --user -u waveglass-station` when installed.
 
 The dashboard has no password. Anyone on your network can open it, play the recordings and change the settings, so don't forward its port to the internet.
-
-The laws on listening to radio traffic, and on recording, keeping or sharing what you hear, differ from country to country. In many places broadcast, amateur and aircraft position signals are fine to receive, but other traffic may not be recorded, transcribed or passed on. Check your local rules before you turn on recordings, transcripts or alerts.
 
 ## How it shares the receiver
 
