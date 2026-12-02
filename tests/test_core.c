@@ -194,17 +194,24 @@ static void test_bandwidth(void)
 
 static void test_gain(void)
 {
-    int prev_total = -1;
-    for (int g = -5; g <= 110; g++) {
-        int l, m, b;
-        msi_core_gain_split(g, &l, &m, &b);
-        int want = g < 0 ? 0 : g > 102 ? 102 : g;
-        int total = 102 - b - 19 * m - 24 * l;
-        CHECK(total == want, "gain %d -> lna %d mix %d bb %d = %d", g, l, m, b, total);
-        CHECK(b >= 0 && b <= 59, "baseband range at %d", g);
-        CHECK(total >= prev_total, "gain monotonic at %d", g);
-        prev_total = total;
+    const uint64_t freqs[] = { 7000000, 100000000, 200000000, 600000000, 1500000000ULL };
+    for (size_t fi = 0; fi < 5; fi++) {
+        const msi_band_t *band = msi_core_band_for(freqs[fi]);
+        int floor_gain = 102 - 59 - 19 - band->lna_db;      /* lowest the band can reach */
+        int prev_total = -1;
+        for (int g = -5; g <= 110; g++) {
+            int l, m, b;
+            msi_core_gain_split(g, band, &l, &m, &b);
+            int want = g < floor_gain ? floor_gain : g > 102 ? 102 : g;
+            int total = msi_core_gain_total(band, l, m, b);
+            CHECK(total == want, "%llu Hz: gain %d -> lna %d mix %d bb %d = %d (want %d)",
+                  (unsigned long long)freqs[fi], g, l, m, b, total, want);
+            CHECK(b >= 0 && b <= 59, "baseband range at %d", g);
+            CHECK(total >= prev_total, "gain monotonic at %d", g);
+            prev_total = total;
+        }
     }
+    CHECK(msi_core_band_for(600000000)->lna_db == 7 && msi_core_band_for(1500000000ULL)->lna_db == 5, "measured LNA steps");
     const msi_band_t *vhf = msi_core_band_for(100000000), *am = msi_core_band_for(7000000);
     uint32_t r = msi_core_gain_reg(vhf, 1, 1, 30);
     CHECK((r & 0xf) == 1 && ((r >> 4) & 0x3f) == 30 && (r >> 12 & 1) && (r >> 13 & 1) && !((r >> 10) & 3),

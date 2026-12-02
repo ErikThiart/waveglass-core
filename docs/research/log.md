@@ -363,3 +363,28 @@ At gain 0 (front end off, so anything left is digital), 2.048 MS/s shows a tone 
 - The tones are at exactly 9/32 × rate, and only at multiples of 2.048 MS/s (3.072 = 1.5 × 2.048 is clean). Level does not change with gain or tuned frequency, so they come from the ADC clock path, most likely a fractional-N idle tone in the MSi2500's synthesizer.
 - A first model (a beat between 12 × rate and 24 MHz) predicted the 2.048 line but failed at 1.9, 2.1, 2.2 and 3.2 MS/s, and was dropped.
 - *Mitigation:* `msi_get_reference_spurs()` now lists the pair for these rates. `msi_rx` defaults to 2.4 MS/s instead of 2.048. Wavedesk never uses these rates.
+
+## 2026-12-02: gain calibration, and the LNA step varies by band
+
+**1. Method.** We stepped the gain at a fixed tuning and measured one line with a Hann-windowed single-bin DFT over 262,144 samples at 2.4 MS/s. Settling time after each change was 250 ms.
+
+**2. The fault.** At 600 MHz the total-gain sweep (0 to 102 in 6 dB steps) climbed 6.0 ± 0.3 dB per step, except from 18 to 24 dB, where the level *fell* 11 dB. The mapping assumed the LNA reduction bit is worth 24 dB everywhere.
+
+**3. Per-stage steps** (`msi_set_gain_reduction` with the other stages fixed, baseband 45 dB):
+
+| Band | LNA step on internal markers | On external lines | Mixer step |
+|---|---|---|---|
+| VHF (72–120 MHz) | 23.1–25.2 dB | n/a | 19.1 dB |
+| Band 3 (144–240 MHz) | 15.2–21.7 dB | n/a | 19.3 dB |
+| Bands 4/5 (432–936 MHz) | 4.9–8.1 dB | 948 MHz comb line: 8.5 / 8.8 dB | 18.5 dB |
+| L (984–1992 MHz) | 0.7–4.8 dB | none found | 19.2–19.4 dB |
+| AM path (below 50 MHz) | 7.8–19.8 dB (markers), 0.6–30 dB (unstable HF comb) | | 11.5–18.8 dB |
+
+- The 948 MHz line comes from the computer and enters through the antenna. It agrees with the internal markers, so the small band 4/5 step is real, not leakage entering after the LNA.
+- As far as I remember, these match the per-band LNA reductions in SDRplay's published RSP1 gain tables (24 dB up to band 3, 7 dB in bands 4/5, 5 dB in L-band). Not checked against the document.
+- The mixer is 19 dB in every band above 50 MHz.
+
+**4. Fix.** The band table carries an `lna_db` (24 / 24 / 24 / 7 / 5). The total gain is re-split whenever the band changes, and `msi_get_gain()` reports the real total. In bands 4/5 the lowest reachable gain is now 17 dB, and in L-band 21 dB; below that the gain holds instead of jumping.
+- After the fix, 600 MHz climbs a steady 5.9–6.2 dB per step from 24 dB upward, with no reversal.
+- L-band is close but not exact: 18 to 24 dB gives 1.6 dB instead of 6, because the true LNA step there is nearer 1.5 than 5 dB. A finer L-band table needs a clean external L-band signal.
+- The AM path is left at 24 dB until a clean HF signal is available.

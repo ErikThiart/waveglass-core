@@ -5,6 +5,7 @@ This project uses [semantic versioning](https://semver.org). The public API is t
 ## Unreleased
 
 ### Changed
+- Gain mapping uses each band's measured LNA step (24 dB up to band 3, 7 dB in bands 4/5, 5 dB in L-band) instead of 24 dB everywhere. At 600 MHz the old mapping made the signal drop 11 dB when the gain went up from 18 to 24. `msi_get_gain` reports the true total, and the gain is re-split on band changes.
 - `msi_set_frequency` returns `MSI_ERR_UNSUPPORTED` for 250–420 MHz, which the MSi001 cannot tune (VCO range against LO dividers, measured). Earlier versions accepted it and delivered noise.
 
 - `msi_get_reference_spurs` also lists the digital tone pair at ±9/32 × rate for sample rates that are multiples of 2.048 MS/s.

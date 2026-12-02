@@ -92,14 +92,15 @@ int msi_core_adc_regs(uint32_t rate, msi_format_t fmt, double fref, msi_adc_regs
 
 /* Band plan for MSi3101-style boards (reference design and common clones). */
 static const msi_band_t bands[] = {
-    {   12000000ULL, MSI_MODE_AM,  16, 1, 0x00f780 },
-    {   30000000ULL, MSI_MODE_AM,  16, 1, 0x00ff80 },
-    {   50000000ULL, MSI_MODE_AM,  16, 1, 0x00f280 },
-    {  108000000ULL, MSI_MODE_VHF, 32, 0, 0x00f380 },
-    {  MSI_GAP_LO,   MSI_MODE_B3,  16, 0, 0x00fa80 },
+    /* upto              mode         div up reg8      LNA dB */
+    {   12000000ULL, MSI_MODE_AM,  16, 1, 0x00f780, 24 },   /* AM path: not yet measured cleanly */
+    {   30000000ULL, MSI_MODE_AM,  16, 1, 0x00ff80, 24 },
+    {   50000000ULL, MSI_MODE_AM,  16, 1, 0x00f280, 24 },
+    {  108000000ULL, MSI_MODE_VHF, 32, 0, 0x00f380, 24 },   /* measured 23-25 */
+    {  MSI_GAP_LO,   MSI_MODE_B3,  16, 0, 0x00fa80, 24 },   /* measured 15-24 */
     /* MSI_GAP_LO..MSI_GAP_HI: unreachable, see msi_core_band_for() */
-    {  960000000ULL, MSI_MODE_B45,  4, 0, 0x00f380 },
-    { MSI_FREQ_MAX + 1, MSI_MODE_BL, 2, 0, 0x00fa80 },
+    {  960000000ULL, MSI_MODE_B45,  4, 0, 0x00f380,  7 },   /* measured 7-9 */
+    { MSI_FREQ_MAX + 1, MSI_MODE_BL, 2, 0, 0x00fa80,  5 },   /* measured 1-5 */
 };
 
 const msi_band_t *msi_core_band_for(uint64_t f)
@@ -211,15 +212,21 @@ uint32_t msi_core_gain_reg(const msi_band_t *b, int lna_gr, int mixer_gr, int bb
 }
 
 /* 0..102 dB total gain; reduction is spent on baseband first, then mixer, then LNA. */
-void msi_core_gain_split(int gain, int *lna, int *mix, int *bb)
+void msi_core_gain_split(int gain, const msi_band_t *band, int *lna, int *mix, int *bb)
 {
+    int lna_db = band ? band->lna_db : 24;
     if (gain < 0)   gain = 0;
     if (gain > 102) gain = 102;
     int gr = 102 - gain, l = 0, m = 0;
     if (gr > 59) { m = 1; gr -= 19; }
-    if (gr > 59) { l = 1; gr -= 24; }
+    if (gr > 59) { l = 1; gr -= lna_db; }
     if (gr > 59) gr = 59;
     *lna = l; *mix = m; *bb = gr;
+}
+
+int msi_core_gain_total(const msi_band_t *band, int lna, int mix, int bb)
+{
+    return 102 - bb - 19 * (mix ? 1 : 0) - (band ? band->lna_db : 24) * (lna ? 1 : 0);
 }
 
 int msi_core_reference_spurs(double center, double rate, double fref, double *out, int max)

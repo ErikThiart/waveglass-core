@@ -34,6 +34,7 @@ typedef struct {
     uint8_t  lo_div;
     uint8_t  upconvert;  /* AM path: mixed up by 5 x Fref first */
     uint32_t reg8;       /* MSi2500 GPIO word for front-end switches */
+    uint8_t  lna_db;     /* gain removed by the LNA reduction bit (measured, log 2026-12-02) */
 } msi_band_t;
 
 /* ---- format ------------------------------------------------------------- */
@@ -65,7 +66,15 @@ const msi_band_t *msi_core_band_for(uint64_t freq);
 int  msi_core_pick_bandwidth(uint32_t requested, uint32_t rate, uint8_t *code, uint32_t *hz);
 int  msi_core_tuner_regs(uint64_t freq, uint32_t bw_req, uint32_t rate, double fref, msi_tuner_regs_t *out);
 uint32_t msi_core_gain_reg(const msi_band_t *band, int lna_gr, int mixer_gr, int bb_gr);
-void msi_core_gain_split(int gain_db, int *lna_gr, int *mixer_gr, int *bb_gr);
+/*
+ * Map a total gain (0..102 dB nominal) onto the three reductions for a band:
+ * baseband first, then the mixer (19 dB), then the LNA (band->lna_db; 24 dB
+ * at VHF/band 3 but only 7 dB in bands 4/5 and 5 dB in L-band). Where a band
+ * can't reduce that far, the lowest reachable gain is used.
+ */
+void msi_core_gain_split(int gain_db, const msi_band_t *band, int *lna_gr, int *mixer_gr, int *bb_gr);
+/* Total gain those reductions give in this band. */
+int  msi_core_gain_total(const msi_band_t *band, int lna_gr, int mixer_gr, int bb_gr);
 
 /*
  * Harmonics of the 24 MHz reference that fall inside [center - rate/2,

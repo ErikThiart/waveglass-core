@@ -63,6 +63,7 @@ struct msi_dev {
     uint64_t     freq;
     uint32_t     bw_req, bw;
     int          lna_gr, mixer_gr, bb_gr;
+    int          gain_req;           /* total gain asked for, re-split per band; -1 after msi_set_gain_reduction */
     double       ppm;
     msi_xfer_t   xfer_mode;
     double       actual_rate, actual_freq;
@@ -223,6 +224,7 @@ static int apply_adc(msi_dev *d)
 
 static int apply_gain(msi_dev *d, const msi_band_t *b)
 {
+    if (d->gain_req >= 0) msi_core_gain_split(d->gain_req, b, &d->lna_gr, &d->mixer_gr, &d->bb_gr);
     TRY(tuner_write(d, msi_core_gain_reg(b, d->lna_gr, d->mixer_gr, d->bb_gr)));
     TRY(tuner_write(d, 0x6 | (63u << 4) | (4095u << 10)));   /* DC tracking parameters */
     return MSI_OK;
@@ -605,11 +607,14 @@ static void *usb_thread(void *arg)
             d->lvl_window_start = now_ms();
             if (atomic_load(&d->agc_on) && atomic_load(&d->state) == MSI_STATE_STREAMING) {
                 pthread_mutex_lock(&d->lock);
-                int cur = 102 - d->bb_gr - 19 * d->mixer_gr - 24 * d->lna_gr;
+                const msi_band_t *band = msi_core_band_for(d->freq);
+                int cur = msi_core_gain_total(band, d->lna_gr, d->mixer_gr, d->bb_gr);
                 int next = msi_core_agc_step(cur, rms, peak, (float)d->agc_target);
-                if (next != cur) {
-                    msi_core_gain_split(next, &d->lna_gr, &d->mixer_gr, &d->bb_gr);
-                    apply_gain(d, msi_core_band_for(d->freq));
+                int nl, nm, nb;
+                msi_core_gain_split(next, band, &nl, &nm, &nb);
+                if (msi_core_gain_total(band, nl, nm, nb) != cur) {
+                    d->gain_req = next;
+                    apply_gain(d, band);
                     dbg(d, 1, "agc: rms %.1f peak %.1f dBFS -> gain %d dB", rms, peak, next);
                 }
                 pthread_mutex_unlock(&d->lock);
@@ -828,6 +833,7 @@ int msi_set_gain_reduction(msi_dev *d, int lna_on, int mixer_on, int bb)
     if (!d || bb < 0 || bb > 59) return MSI_ERR_ARG;
     int r = MSI_OK;
     pthread_mutex_lock(&d->lock);
+    d->gain_req = -1;
     d->lna_gr = lna_on ? 1 : 0;
     d->mixer_gr = mixer_on ? 1 : 0;
     d->bb_gr = bb;
@@ -838,16 +844,27 @@ int msi_set_gain_reduction(msi_dev *d, int lna_on, int mixer_on, int bb)
 
 int msi_set_gain(msi_dev *d, int gain)
 {
-    int l, m, b;
     if (!d) return MSI_ERR_ARG;
     atomic_store(&d->agc_on, 0);
-    msi_core_gain_split(gain, &l, &m, &b);
-    return msi_set_gain_reduction(d, l, m, b);
+    if (gain < 0) gain = 0;
+    if (gain > 102) gain = 102;
+    int r = MSI_OK;
+    pthread_mutex_lock(&d->lock);
+    const msi_band_t *band = msi_core_band_for(d->freq);
+    d->gain_req = gain;
+    msi_core_gain_split(gain, band, &d->lna_gr, &d->mixer_gr, &d->bb_gr);
+    if (is_streaming(d)) r = apply_gain(d, band);
+    pthread_mutex_unlock(&d->lock);
+    return r;
 }
 
 int msi_get_gain(msi_dev *d)
 {
-    return d ? 102 - d->bb_gr - 19 * d->mixer_gr - 24 * d->lna_gr : 0;
+    if (!d) return 0;
+    pthread_mutex_lock(&d->lock);
+    int g = msi_core_gain_total(msi_core_band_for(d->freq), d->lna_gr, d->mixer_gr, d->bb_gr);
+    pthread_mutex_unlock(&d->lock);
+    return g;
 }
 
 int msi_get_reference_spurs(msi_dev *d, double *freqs, int max)
@@ -1027,7 +1044,8 @@ static int open_common(msi_dev **out, unsigned index, const char *path, int atte
     atomic_store(&d->lvl_rms_db, -120.0f);
     atomic_store(&d->lvl_peak_db, -120.0f);
     d->wd_max_restarts = DEFAULT_MAX_RESTARTS;
-    msi_core_gain_split(50, &d->lna_gr, &d->mixer_gr, &d->bb_gr);
+    d->gain_req = 50;
+    msi_core_gain_split(50, msi_core_band_for(d->freq), &d->lna_gr, &d->mixer_gr, &d->bb_gr);
     refresh_derived(d);
     set_state(d, MSI_STATE_IDLE);
 
