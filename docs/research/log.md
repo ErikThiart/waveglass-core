@@ -398,3 +398,13 @@ At gain 0 (front end off, so anything left is digital), 2.048 MS/s shows a tone 
 **Result.** 28,799,240,400 samples delivered, 0 USB errors, 0 stalls, 0 restarts, state STREAMING throughout. One single gap of 1,063,108 samples (about 0.13 s) between minutes 36 and 37; total loss 0.0037 %. No "not sent" completions at all. RSS 7.2 to 9.4 MB, flat after the first minute.
 
 **Conclusion.** The steady trickle of one-transfer drops was the hub. Direct connection removes it; what's left is one isolated loss event per hour, about 66 transfers in a row, consistent with the host scheduler stalling the USB thread briefly under heavy load rather than a link fault. Recommend in the README: plug in directly or through a powered USB 2.0 hub with its own transaction translator per port. *Pass.*
+
+## 2026-12-02: SoapySDR module on real hardware
+
+SoapySDR 0.9.0 from Homebrew on the iMac, module built with the new `make soapy` target (no CMake on this Mac). On macOS the Command Line Tools ship a partial libc++ header folder that is searched before the SDK's, so `<cstring>` isn't found; the target points the compiler at the SDK's headers instead.
+
+- `SoapySDRUtil --find` lists the receiver (`driver=msi2500`, label "MSi2500 SDR :: 2-4").
+- `--probe` reports 1 RX channel, CS16 and CF32, AGC, DC removal, gain 0 to 102 dB, frequency ranges 0.1 to 250 and 420 to 2000 MHz (the gap is reported correctly), 1.3 to 12.096 MS/s.
+- Rate test through SoapySDR: 2.39 MS/s at 2.4 and 7.99 MS/s at 8 MS/s sustained, no overflows reported.
+
+*Pass.* Applications such as CubicSDR and SDRangel can now use the receiver through this driver.

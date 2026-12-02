@@ -78,6 +78,13 @@ sudo cmake --install build-soapy
 SoapySDRUtil --find="driver=msi2500"
 ```
 
+Without CMake, `make soapy` builds the same module into `build/soapy/`. Point SoapySDR at it, or copy it into the folder `SoapySDRUtil --info` lists as its module path:
+
+```bash
+make soapy
+SOAPY_SDR_PLUGIN_PATH=$PWD/build/soapy SoapySDRUtil --probe="driver=msi2500"
+```
+
 In the application, pick the device labelled "MSi2500 SDR". Automatic gain is the gain mode, and "DC offset correction" turns on the driver's DC and mirror-image correction. Avoid sample rates that are multiples of 2.048 MS/s, which carry a built-in tone pair; the module doesn't offer them in its list.
 
 ## Research

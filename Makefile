@@ -127,4 +127,21 @@ dist: all
 clean:
 	rm -rf $(BUILD) dist
 
-.PHONY: all test hwtest install uninstall dist clean
+# SoapySDR module without CMake (CMake build: see soapy/CMakeLists.txt).
+#   make soapy && SOAPY_SDR_PLUGIN_PATH=$$PWD/build/soapy SoapySDRUtil --find
+SOAPY_CFLAGS := $(shell pkg-config --cflags SoapySDR 2>/dev/null)
+SOAPY_LIBS   := $(shell pkg-config --libs SoapySDR 2>/dev/null)
+# On macOS the Command Line Tools ship a partial libc++ header set that shadows the SDK's
+ifeq ($(shell uname -s),Darwin)
+CXXSTD := -nostdinc++ -isystem $(shell xcrun --show-sdk-path)/usr/include/c++/v1
+endif
+soapy: $(BUILD)/soapy/libmsi2500Support.so
+
+$(BUILD)/soapy/libmsi2500Support.so: soapy/SoapyMSi2500.cpp $(SRCS) include/msi2500.h src/core.h
+	mkdir -p $(BUILD)/soapy
+	$(CC) $(ALL_CFLAGS) -fPIC -Isrc -c src/core.c -o $(BUILD)/soapy/core.o
+	$(CC) $(ALL_CFLAGS) -fPIC -Isrc -c src/msi2500.c -o $(BUILD)/soapy/msi2500.o
+	$(CXX) $(CXXSTD) -O2 -std=c++11 -fPIC -shared -Iinclude $(SOAPY_CFLAGS) soapy/SoapyMSi2500.cpp \
+	  $(BUILD)/soapy/core.o $(BUILD)/soapy/msi2500.o $(SOAPY_LIBS) $(LDLIBS) -o $@
+
+.PHONY: all test hwtest install uninstall dist clean soapy
