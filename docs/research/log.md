@@ -525,3 +525,26 @@ Two Linux fixes came out of it: the hardware test read memory use only through M
 - **Scanner bursts** were not measured. The tool was still waiting for the second key-up at 137 MHz when the 1 s bursts were sent on 446 MHz. Wavedesk Station (below) logged real walkie-talkie and two-way traffic during the evening instead.
 
 **Wavedesk Station.** `station/` is an always-on logger for Linux on the DSP library: the Wavedesk scanner, activity log and transmitter fingerprints ported to C, RDS names, ADS-B in time slots, and a web dashboard. On the laptop (i7, 8 threads) it sweeps 6 bands (19 hops) in 0.8 s with no lost samples, using about 60% of one core. Within ten minutes it had named five FM stations from RDS (METRO, LOTUS, Bush89.5, R2000, Expectat…) and told apart 5 transmitters on one VHF channel by frequency offset (−3,156 to +2,496 Hz) and level.
+
+## 2026-12-03 (early): Waveglass Station, RTL-SDR and a simulated receiver
+
+The logger is now Waveglass Station. It records starred channels, transcribes them with whisper.cpp, sends phone alerts, and supports RTL-SDR dongles. There is no dongle or Raspberry Pi here, so the RTL-SDR path was tested against a simulated receiver built into the program (`-r sim`). The simulator behaves like a dongle: 2.4 MS/s, a 10 ms block in flight at each retune, and fixed transmitters on known schedules. Building it turned up four scanner problems that had nothing to do with the simulator.
+
+- **Band edges.** Hops were laid from the bottom of each band, so the first channel fell on the edge of the first window. Then the half-step shift that keeps DC between channels pushed it outside. Detections whose peak sat just below the first channel's centre were also dropped, because band ranges are channel centres. On PMR446 that lost channel 1, the most used one. Hops are now centred on the band with a channel of margin, and detections may sit up to half a channel outside the range.
+- **Noise floor at 2.4 MS/s.** The floor is the 30th percentile of each of 64 slices of the spectrum. At 7.2 MS/s a slice is 112 kHz. At 2.4 MS/s it is 37 kHz, so an FM station fills whole slices and raises its own floor. Simulated stations 40 dB above the noise measured 6–13 dB. With slices of about 250 kHz at 2.4 MS/s they measure 38–42 dB. The 7.2 MS/s setting, which was tested on the air, is unchanged.
+- **AM width.** The detector measures width at −10 dB. An AM carrier towers over its voice sidebands, so the −10 dB width is the carrier's alone (3 bins). The logger then threw it out as too narrow to be voice, and no aircraft call had ever been logged on the laptop. On AM bands the width is now measured at −20 dB when the SNR allows.
+- **Carrier limit.** The fixed 4 kHz minimum width for voice dropped weak NFM at the dongle's finer resolution. Lowering it to 2.5 kHz let through a comb of carriers 400 kHz apart (171.3–173.3 MHz) on the MSi2500. The limit is now 3.5 FFT bins, at least 2.5 kHz: 3.1 kHz at 7.2 MS/s and 2.5 kHz at 2.4 MS/s. On the MSi2500 the comb stayed out of the log.
+- **Gain scale.** The station's gain setting is on the MSi2500's 0–102 scale. The RTL-SDR backend now maps it onto the R820T's 0–49.6 dB. Before, the default of 60 would have asked for the tuner's maximum.
+
+ADS-B at 2.4 MS/s works by resampling the |IQ| envelope to 6 MS/s for the decoder. All four simulated DF17 frames decoded, including a CPR position. How many a real dongle catches against real noise is still to be measured.
+
+**Transcripts.** whisper.cpp (built from source on the laptop in about a minute, base.en model) transcribed the Baofeng counting clip from last night as "1, 2, 3, 4, 5, 6, 7, 8, 9, 10." in 2.1 s on 4 threads. On non-speech it makes up sound labels ("(dramatic music)"), so those are stripped.
+
+**Tests.** `station/tests/smoke.sh` runs the program on the simulator and checks, in about two minutes:
+- that walkie-talkie, marine, aircraft (AM) and FM signals are logged;
+- that a call is recorded and served as a WAV file;
+- that the clip server refuses paths outside the recordings;
+- that aircraft are decoded;
+- that the exports are valid. The Atlas summary passes a copy of the Atlas server's validation rules.
+
+CI runs it on x86_64 and on 64-bit ARM, which stands in for a Raspberry Pi 4/5.
