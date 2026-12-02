@@ -61,6 +61,32 @@ jobs:
             LD_LIBRARY_PATH=$PWD/stage/usr/local/lib /tmp/consumer
           fi
 
+  soapysdr:
+    name: SoapySDR module (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libsoapysdr-dev soapysdr-tools libusb-1.0-0-dev pkg-config cmake
+      - name: Dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install soapysdr libusb pkg-config
+      - name: Build (warnings are errors)
+        run: |
+          cmake -S soapy -B build-soapy -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Wall -Wextra -Werror" -DCMAKE_C_FLAGS="-Wall -Werror"
+          cmake --build build-soapy -j4
+      - name: Module loads and registers
+        run: |
+          export SOAPY_SDR_PLUGIN_PATH=$PWD/build-soapy
+          SoapySDRUtil --info | tee info.txt
+          grep -q "msi2500" info.txt
+          SoapySDRUtil --find="driver=msi2500"
+
   swiftpm:
     name: Swift package
     runs-on: macos-latest

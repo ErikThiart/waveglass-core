@@ -1,0 +1,21 @@
+# SoapySDR module for libmsi2500.
+#   cmake -S soapy -B build-soapy && cmake --build build-soapy && sudo cmake --install build-soapy
+# The driver sources are compiled into the module, so nothing else needs installing.
+cmake_minimum_required(VERSION 3.10)
+project(SoapyMSi2500 CXX C)
+
+find_package(SoapySDR "0.8" CONFIG REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(LIBUSB REQUIRED IMPORTED_TARGET libusb-1.0)
+find_package(Threads REQUIRED)
+
+set(DRIVER ${CMAKE_CURRENT_SOURCE_DIR}/..)
+set(CMAKE_C_STANDARD 11)
+set(CMAKE_CXX_STANDARD 11)
+
+SOAPY_SDR_MODULE_UTIL(
+    TARGET msi2500Support
+    SOURCES SoapyMSi2500.cpp ${DRIVER}/src/core.c ${DRIVER}/src/msi2500.c
+    LIBRARIES PkgConfig::LIBUSB Threads::Threads m
+)
+target_include_directories(msi2500Support PRIVATE ${DRIVER}/include ${DRIVER}/src)
