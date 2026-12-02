@@ -136,7 +136,7 @@ jobs:
         run: |
           export PKG_CONFIG_PATH=$HOME/libusb-universal/lib/pkgconfig
           make ARCHS="arm64 x86_64" CFLAGS="-O2 -g -Werror -mmacosx-version-min=11.0" dist
-          lipo -info build/libmsi2500.0.dylib
+          lipo -info build/libmsi2500.dylib
           lipo -info build/msi_rx
 
       - uses: actions/upload-artifact@v5
