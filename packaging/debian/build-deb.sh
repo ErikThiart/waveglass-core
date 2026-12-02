@@ -14,7 +14,7 @@ ROOT=$PWD
 VERSION=$(sed -n 's/^#define MSI2500_VERSION *"\(.*\)"/\1/p' include/msi2500.h)
 ARCH=$(dpkg --print-architecture)
 MAINT="Erik Thiart <waveglass@erikthiart.com>"
-HOME_URL="https://github.com/ErikThiart/msi2500-sdr"
+HOME_URL="https://github.com/ErikThiart/waveglass-core"
 OUT=$ROOT/dist
 mkdir -p "$OUT"
 

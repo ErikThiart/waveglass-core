@@ -103,7 +103,7 @@ jobs:
           import PackageDescription
           let package = Package(name: "consumer", platforms: [.macOS(.v12)],
             dependencies: [.package(path: "$GITHUB_WORKSPACE")],
-            targets: [.executableTarget(name: "consumer", dependencies: [.product(name: "MSI2500", package: "msi2500-sdr")])])
+            targets: [.executableTarget(name: "consumer", dependencies: [.product(name: "MSI2500", package: "$(basename "$GITHUB_WORKSPACE")")])])
           EOF
           cat > /tmp/consumer/Sources/consumer/main.swift <<'EOF'
           import MSI2500

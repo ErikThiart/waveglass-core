@@ -33,7 +33,7 @@ Anything that shows up as USB `1df7:2500`: the original SDRplay RSP1 and the "MS
 brew install ErikThiart/sdr/msi2500-sdr
 ```
 
-**Debian and Ubuntu.** Download the `.deb` files for your architecture from the [releases page](https://github.com/ErikThiart/msi2500-sdr/releases), then:
+**Debian and Ubuntu.** Download the `.deb` files for your architecture from the [releases page](https://github.com/ErikThiart/waveglass-core/releases), then:
 
 ```bash
 sudo apt install ./msi2500-sdr_*.deb ./soapysdr-module-msi2500_*.deb
