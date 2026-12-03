@@ -8,7 +8,7 @@
       "orcid": "0009-0008-3562-5795"
     }
   ],
-  "description": "<p>A new MIT-licensed userspace driver (Waveglass Core, libmsi2500) and portable C signal-processing library for the Mirics MSi2500 USB bridge and MSi001 tuner, written from published protocol facts without copying source code, with two days of measurements on one clone receiver (USB 1df7:2500) on macOS (Apple M1) and Linux (x86_64). Results include zero-loss streaming up to 12 MS/s in the hardware test suite, USB loss analysis (142 single-transfer drops in an hour through a hub against one event directly connected), the receiver's own 24 MHz reference harmonics, a tone pair at 9/32 of the sample rate, the 250-420 MHz tuning gap and its VCO cause, per-band LNA steps, IF filter widths, 0.07-0.50 ms synthesizer settling, a negative result for low-IF modes, blind DC and IQ-imbalance correction (about 42 to 55 dB image rejection), FM-pilot clock calibration to about 0.3 ppm, a sample-counter settle hold that removed all stale samples over 1,185 retunes and made scanning about 1.6 times faster, a Swift-to-C DSP port matching to a relative error below 1e-6, transmitter separation by carrier offset, a licensed handheld transmitter test, and the design of an anonymous spectrum-occupancy dataset.</p>",
+  "description": "<p>A new MIT-licensed userspace driver (Waveglass Core, libmsi2500) and portable C signal-processing library for the Mirics MSi2500 USB bridge and MSi001 tuner, written from published protocol facts without copying source code, with two days of measurements on one clone receiver (USB 1df7:2500) on macOS (Apple M1) and Linux (x86_64). Results include zero-loss streaming up to 12 MS/s in the hardware test suite, USB loss analysis (142 single-transfer drops in an hour through a hub against one event directly connected), the receiver's own 24 MHz reference harmonics, a tone pair at 9/32 of the sample rate, the 250-420 MHz tuning gap and its VCO cause, per-band LNA steps, IF filter widths, 0.07-0.50 ms synthesizer settling, a negative result for low-IF modes, blind DC and IQ-imbalance correction (about 42 to 55 dB image rejection), FM-pilot clock calibration to about 0.3 ppm, a sample-counter settle hold that removed all stale samples over 1,185 retunes and made scanning about 1.6 times faster, a Swift-to-C DSP port matching to a relative error below 1e-6, transmitter separation by carrier offset, a handheld transmitter test, the design of an anonymous spectrum-occupancy dataset, and an always-on logger that transcribes radio calls locally, where a voice detector used as a gate in front of whisper.cpp removed all invented transcripts from 83 recordings without speech at no cost in word error rate at 0 dB and above.</p>",
   "keywords": [
     "software-defined radio",
     "SDR",
@@ -24,11 +24,14 @@
     "ADS-B",
     "transmitter fingerprinting",
     "open-source driver",
-    "SoapySDR"
+    "SoapySDR",
+    "speech recognition",
+    "voice activity detection",
+    "whisper.cpp"
   ],
   "license": "cc-by-4.0",
   "access_right": "open",
   "language": "eng",
   "version": "1.0",
-  "publication_date": "2026-12-02"
+  "publication_date": "2026-12-03"
 }

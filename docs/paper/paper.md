@@ -1,7 +1,7 @@
 ---
 title: "Waveglass Core: an open, clean-room driver and signal-processing stack for the Mirics MSi2500/MSi001 USB receiver, with measurements of a low-cost unit"
 author: "Erik Thiart (ORCID [0009-0008-3562-5795](https://orcid.org/0009-0008-3562-5795))"
-date: "2 December 2026"
+date: "3 December 2026"
 documentclass: article
 fontsize: 10pt
 geometry: "margin=2.2cm"
@@ -13,9 +13,9 @@ header-includes: |
   \usepackage{caption}
   \captionsetup[table]{font=small,labelformat=empty,justification=raggedright,singlelinecheck=false}
   \renewcommand{\arraystretch}{1.15}
-keywords: [software-defined radio, SDR, Mirics MSi2500, MSi001, USB isochronous transfer, libusb, IQ imbalance correction, clock calibration, FM stereo pilot, tuner settling, RDS, ADS-B, transmitter fingerprinting, open-source driver, SoapySDR]
+keywords: [software-defined radio, SDR, Mirics MSi2500, MSi001, USB isochronous transfer, libusb, IQ imbalance correction, clock calibration, FM stereo pilot, tuner settling, RDS, ADS-B, transmitter fingerprinting, open-source driver, SoapySDR, speech recognition, voice activity detection]
 abstract: |
-  The Mirics MSi2500 USB bridge and MSi001 tuner are found in the SDRplay RSP1 and in many low-cost clones, but outside Linux the only full-featured host software for them has been closed or GPL-licensed and largely undocumented in behaviour. This paper describes Waveglass Core (libmsi2500), a new driver for this chipset written from published protocol facts without copying source code, released under the MIT licence, and a portable C signal-processing library built on it. It reports two days of measurements on a single clone receiver (USB ID 1df7:2500) on macOS (Apple M1) and Linux (x86_64). The driver streams at every supported rate up to 12 MS/s with zero sample loss in the hardware test suite on both systems. A 60-minute soak at 8 MS/s through a USB 3.0 hub lost 0.0079 % of samples in 142 single-transfer drops, and the same test with the receiver plugged straight into the host saw one loss event. Measurements cover the receiver's own 24 MHz reference harmonics (30–80 dB above the noise floor), a tone pair at ±9/32 of the sample rate at multiples of 2.048 MS/s, an untunable range between about 250 and 420 MHz caused by the tuner's VCO range, per-band LNA gain steps (24, 7 and about 5 dB), IF filter widths within 10 % of nominal, and synthesizer settling times of 0.07–0.50 ms on average. The tuner's low-IF modes did not move any signal on this board, so DC offset and IQ imbalance are corrected in software instead; blind correction raised image rejection from about 42 dB to about 55 dB and lowered DC offset by about 30 dB. The FM stereo pilot gives a crystal calibration repeatable to about ±0.3 ppm. A settle hold based on the device's sample counter removed every stale sample across 1,185 retunes and raised scanner throughput by a factor of about 1.6 over a fixed 20 ms wait. The signal-processing chain was ported from Swift to C and matched the original with a correlation of 1.000000 and a relative error below 10^−6^. The paper also reports a test with a handheld transmitter, a method for separating transmitters on one channel by carrier offset, and the design of an anonymous crowd-sourced spectrum-occupancy dataset. All results come from one unit and an indoor whip antenna, and the limits that follow from that are stated.
+  The Mirics MSi2500 USB bridge and MSi001 tuner are found in the SDRplay RSP1 and in many low-cost clones, but outside Linux the only full-featured host software for them has been closed or GPL-licensed and largely undocumented in behaviour. This paper describes Waveglass Core (libmsi2500), a new driver for this chipset written from published protocol facts without copying source code, released under the MIT licence, and a portable C signal-processing library built on it. It reports two days of measurements on a single clone receiver (USB ID 1df7:2500) on macOS (Apple M1) and Linux (x86_64). The driver streams at every supported rate up to 12 MS/s with zero sample loss in the hardware test suite on both systems. A 60-minute soak at 8 MS/s through a USB 3.0 hub lost 0.0079 % of samples in 142 single-transfer drops, and the same test with the receiver plugged straight into the host saw one loss event. Measurements cover the receiver's own 24 MHz reference harmonics (30–80 dB above the noise floor), a tone pair at ±9/32 of the sample rate at multiples of 2.048 MS/s, an untunable range between about 250 and 420 MHz caused by the tuner's VCO range, per-band LNA gain steps (24, 7 and about 5 dB), IF filter widths within 10 % of nominal, and synthesizer settling times of 0.07–0.50 ms on average. The tuner's low-IF modes did not move any signal on this board, so DC offset and IQ imbalance are corrected in software instead; blind correction raised image rejection from about 42 dB to about 55 dB and lowered DC offset by about 30 dB. The FM stereo pilot gives a crystal calibration repeatable to about ±0.3 ppm. A settle hold based on the device's sample counter removed every stale sample across 1,185 retunes and raised scanner throughput by a factor of about 1.6 over a fixed 20 ms wait. The signal-processing chain was ported from Swift to C and matched the original with a correlation of 1.000000 and a relative error below 10^−6^. The paper also reports a test with a handheld transmitter, a method for separating transmitters on one channel by carrier offset, and the design of an anonymous crowd-sourced spectrum-occupancy dataset. It also describes an always-on logger that records and transcribes radio calls on the same computer: with a voice detector as a gate in front of whisper.cpp, invented transcripts on 83 recordings without speech fell from 14 to none and CPU time by a factor of 18, with no rise in word error rate on speech at 0 dB speech-to-noise and above. All results come from one unit and an indoor whip antenna, and the limits that follow from that are stated.
 ---
 
 # 1. Introduction
@@ -358,9 +358,51 @@ In a synthetic three-week test (a base at +320 Hz, a handheld at −450 Hz with 
 
 The method has clear limits. The receiver's own error shifts all offsets on a channel equally, so offsets are comparable only within one channel and one receiver. Two radios whose crystals agree within about 200 Hz at similar strength cannot be separated. FM voice moves the centroid, with a spread of roughly 80–100 Hz on short hops.
 
-## 6.3 Always-on logging
+## 6.3 Always-on logging and voice transcription
 
-Waveglass Station is a Linux logger built on the C library: the scanner, an activity log, transmitter fingerprints, RDS names, ADS-B in time slots and a web dashboard. On the laptop it swept six bands (19 hops) in 0.8 s with no lost samples, using about 60 % of one core, and named five FM stations from RDS within ten minutes.
+Waveglass Station is a Linux logger built on the C library: the scanner, an activity log, transmitter fingerprints, RDS names, ADS-B in time slots and a web dashboard. On the laptop it swept six bands (19 hops) in 0.8 s with no lost samples, using about 60 % of one core, and named five FM stations from RDS within ten minutes. It also supports RTL2832U dongles, so far tested only against a simulated receiver built into the program.
+
+The station records calls on chosen channels and transcribes them on the same computer with whisper.cpp. The first real recording was a minute of hiss with a data burst in it, so most of the work went into deciding what should reach the transcriber at all. The chain is: a squelch on the demodulated audio, a steady-level test, a voice-band filter and level, the Silero voice detector, then whisper.cpp (base.en) with a short radio-vocabulary prompt. Recordings with no words are deleted.
+
+- **Squelch.** Channel power could not end a call on this receiver: when the carrier drops, the FM channel's power barely changes, but the demodulated audio turns to loud hiss (−16 to −11 dBFS, against −19 dBFS and below for speech and quiet carriers). A 20 ms frame counts as hiss when its smoothed level is above −17 dBFS. A call starts after 100 ms of signal and ends after 2 s of hiss.
+- **Steady-level test.** Speech rises and falls with the syllables, while data, digital voice and idle carriers demodulate to a steady level. The standard deviation of the level of 60 ms blocks was 7 dB for speech and 0.25 dB for a data burst. Under 1.5 dB the channel is labelled digital voice or data and the recording is dropped.
+- **Voice band and level.** A 250 Hz–3.4 kHz band-pass (two fourth-order Butterworth sections) removes CTCSS tones and hiss above the voice band, and the loud part of the recording is brought to −20 dBFS, at most +30 dB.
+- **Voice detector as a gate.** Silero (v6.2.0, as built into whisper.cpp) decides whether a recording has speech. If it does, whisper hears the whole recording, not the detector's pieces.
+
+**False alarms.** For 30 minutes after 01:46 local time the station recorded every voice-channel call it heard on the air, marine, PMR446, VHF and UHF business and both amateur bands, and kept everything: 83 recordings, 1,315 s of audio. The squelch dropped 61 of the 78 with logged decisions as hiss, labelled 6 as steady, and passed 11. Nobody was talking at that hour. All 17 that were not plain hiss were checked by spectrogram and by a three-times-larger model (small.en, no detector, no prompt), which wrote out a reference count mixed into hiss at 0 dB and nothing for any of the 17: ten were idle carriers at the edge of the receiver's threshold, one was hiss, six were carriers or data. Every recording was then run through variants of the chain on the laptop (i7-6700HQ, 4 threads; Table 14).
+
+: Table 14. Transcripts produced from 83 recordings with no speech.
+
+| Variant | Recordings with text | CPU time for 1,315 s of audio |
+|---|---|---|
+| Full chain (detector on) | **0 / 83** | 56 s |
+| Detector off | 14 / 83 | 991 s |
+| RNNoise on | 3 / 83 | 250 s |
+| No prompt | 0 / 83 | 74 s |
+| No band-pass or levelling | 0 / 83 | 75 s |
+| tiny.en model | 0 / 83 | 69 s |
+
+Without the detector, whisper invented a short phrase in about one recording in six ("Get out. Get out.") and spent 18 times the CPU doing it. Most invented phrases echoed the prompt ("Out", "Roger", "Go ahead"): on hiss, whisper repeats its context. RNNoise, a recurrent noise suppressor trained on wideband microphone speech, produced fewer but more plausible phrases ("Affirmative."), which are worse than obvious nonsense.
+
+**Missed speech.** An 8 s clip of the handheld transmitter (section 6.4) counting from one to ten was mixed into five real hiss-only recordings at four speech-to-noise ratios and scored by word error rate (Table 15).
+
+: Table 15. Word error rate, 5 recordings per ratio.
+
+| Variant | +10 dB | +5 dB | 0 dB | −5 dB |
+|---|---|---|---|---|
+| Detector off | 0.00 | 0.02 | 0.30 | 0.70 |
+| Detector cuts the audio | 0.20 | 0.30 | 0.86 | 1.00 |
+| Same, threshold 0.25, 500 ms padding | 0.00 | 0.02 | 0.50 | 0.86 |
+| **Detector as a gate** | **0.00** | **0.02** | **0.30** | 0.94 |
+| RNNoise on | 0.76 | 0.78 | 0.90 | 1.00 |
+| tiny.en | 0.18 | 0.48 | 0.92 | 0.98 |
+| No band-pass or levelling | 0.18 | 0.56 | 0.96 | 1.00 |
+
+Cutting the audio to the detector's speech segments dropped the quieter numbers. As a gate, the detector matched the accuracy of no detector at 0 dB and above, and still let none of the 83 night recordings through. At −5 dB it rejected 4 of 5 recordings, where whisper gets only the first few words even without it. The band-pass and levelling matter in noise (0.02 against 0.56 at +5 dB), and RNNoise removed words in every arrangement tried, so it is off. The gate costs a second whisper pass on recordings that contain speech.
+
+**Raspberry Pi.** On a Raspberry Pi 4 (4 GB), tiny.en transcribed a 65 s recording in 21 s on 3 cores, 0.32 times real time. With 4 threads the Pi restarted every time, at 49 °C and with no undervoltage flag, so the cause is not settled; a supply dip too short to flag is the likeliest. The station uses tiny.en and 3 threads on a Pi.
+
+These results have clear limits: one speaker, one handheld and one phrase, mixed in rather than received through real fading, and a false-alarm corpus from one half-hour at night.
 
 ## 6.4 A known test transmitter
 
@@ -387,8 +429,8 @@ The tabular form has one row per channel per UTC hour of the week: contributor, 
 - **One unit.** All measurements come from one receiver, an unbranded clone bought from Banggood. Clones of this design vary, and spur levels, crystal error, filter shapes and LNA steps may differ on other units.
 - **Antenna and environment.** Only the supplied whip was used, indoors. FM results were limited by signal strength. HF, L-band and ADS-B were not verified on real off-air signals, and the LNA steps for the AM path and L-band are approximate.
 - **No laboratory instruments.** There was no signal generator, spectrum analyser or power meter. Tests relied on the receiver's own harmonics, broadcast signals and one handheld transmitter. The 94.5 MHz image-rejection case and the idle current saving remain open for that reason.
-- **Two hosts.** macOS on Apple M1 and Linux on one x86_64 laptop. Windows is untested.
-- **Short campaign.** The measurements span two days. Long-term crystal drift, temperature dependence and long-running logger behaviour have not been characterised.
+- **Few hosts.** macOS on Apple M1 and Linux on one x86_64 laptop, with the logger also on a Raspberry Pi 4. Windows is untested.
+- **Short campaign.** The measurements span three days. Long-term crystal drift, temperature dependence and long-running logger behaviour have not been characterised.
 - **Bulk mode** could not be made to work, and the reason is unknown.
 
 # 8. Future work
@@ -399,7 +441,8 @@ The tabular form has one row per channel per UTC hour of the week: contributor, 
 - Measure the computer's radiated interference against distance, and the effect of shielding on the reference harmonics.
 - Validate transmitter fingerprinting against stations of known identity, for example a coast station against vessel traffic on the same marine channel.
 - Collect and publish occupancy data under the dataset design in section 6.5.
-- Add support for other receivers (such as RTL2832U devices) to the logger, since the signal-processing library does not depend on the MSi2500.
+- Test the logger's RTL2832U support on a real dongle, and measure how many ADS-B frames it catches against real noise.
+- Measure missed speech on real weak signals instead of mixed-in clips, with more speakers and radios.
 
 # 9. Conclusion
 
@@ -418,4 +461,7 @@ A clean-room, permissively licensed driver for the MSi2500/MSi001 runs at full r
 4. Osmocom, librtlsdr (rtl-sdr), host library for RTL2832U-based receivers.
 5. Pothosware, SoapySDR, vendor-neutral SDR support library.
 6. libusb project, libusb 1.0, cross-platform USB user-space library.
-7. E. Thiart, Waveglass Core research log, `docs/research/log.md`, entries of 1–2 December 2026.
+7. E. Thiart, Waveglass Core research log, `docs/research/log.md`, entries of 1–3 December 2026.
+8. G. Gerganov et al., whisper.cpp, C/C++ port of OpenAI's Whisper speech recognition model, https://github.com/ggml-org/whisper.cpp.
+9. Silero Team, Silero VAD, pre-trained voice activity detector, https://github.com/snakers4/silero-vad.
+10. J.-M. Valin, "A hybrid DSP/deep learning approach to real-time full-band speech enhancement" (RNNoise), IEEE MMSP, 2018.
