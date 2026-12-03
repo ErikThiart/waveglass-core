@@ -11,7 +11,7 @@ Waveglass is four pieces, and two of them are open source:
 - **[Waveglass for Mac](https://erikthiart.com/waveglass/)**, the desktop app, built on this driver. It isn't open source; download it from the website.
 - **[Waveglass Atlas](https://erikthiart.com/waveglass/atlas/)**, a community map of how busy the radio bands are, fed by the app and by Station, with an open dataset.
 
-The research behind the driver is written up as a paper in [`docs/paper/`](docs/paper/), drawn from the lab notebook in [`docs/research/log.md`](docs/research/log.md).
+The research behind the driver is written up as a paper, published on Zenodo as [doi:10.5281/zenodo.24787758](https://doi.org/10.5281/zenodo.24787758) (source in [`docs/paper/`](docs/paper/)) and drawn from the lab notebook in [`docs/research/log.md`](docs/research/log.md). If you use the driver or its measurements in your own work, please cite the paper; [CITATION.cff](CITATION.cff) has the details.
 
 ## Quick start
 

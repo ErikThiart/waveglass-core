@@ -1,0 +1,23 @@
+cff-version: 1.2.0
+message: "If you use Waveglass Core or its measurements, please cite the paper."
+title: "Waveglass Core"
+version: 1.0.1
+date-released: 2026-12-03
+license: MIT
+repository-code: "https://github.com/ErikThiart/waveglass-core"
+url: "https://erikthiart.com/waveglass/"
+authors:
+  - family-names: Thiart
+    given-names: Erik
+    orcid: "https://orcid.org/0009-0008-3562-5795"
+preferred-citation:
+  type: report
+  title: "Waveglass Core: an open, clean-room driver and signal-processing stack for the Mirics MSi2500/MSi001 USB receiver, with measurements of a low-cost unit"
+  authors:
+    - family-names: Thiart
+      given-names: Erik
+      orcid: "https://orcid.org/0009-0008-3562-5795"
+  doi: "10.5281/zenodo.24787758"
+  publisher:
+    name: Zenodo
+  year: 2026

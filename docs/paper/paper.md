@@ -452,6 +452,7 @@ A clean-room, permissively licensed driver for the MSi2500/MSi001 runs at full r
 
 - Waveglass Core (libmsi2500) release 1.0.1, MIT licence, copyright Erik Thiart. Source repository: https://github.com/ErikThiart/waveglass-core.
 - Waveglass Station, the logger in section 6.3, MIT licence: https://github.com/ErikThiart/waveglass-station.
+- This paper: https://doi.org/10.5281/zenodo.24787758.
 - The research log, protocol notes and source list are in `docs/research/` of the repository. Raw captures are not published with this version.
 
 # References

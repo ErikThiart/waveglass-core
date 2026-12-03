@@ -8,4 +8,4 @@ Every number in the paper comes from `../research/log.md`. If the log changes, u
 
 - Add an affiliation to `zenodo.json` if you want one (the ORCID is already in).
 - Rebuild with `make` and check the PDF.
-- After publishing, put the DOI in the README, CITATION and on the website.
+- Reserved DOI: 10.5281/zenodo.24787758. It resolves once the Zenodo draft is published.
