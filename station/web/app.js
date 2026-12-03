@@ -85,11 +85,12 @@ async function post(url, body) {
 
 // ---- tabs ----
 function showTab(t) {
+  t = String(t).split('&')[0];
   if (!$('#tab-' + t)) t = 'now';
   tab = t;
   $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === t));
   $$('.tab').forEach(s => s.classList.toggle('on', s.id === 'tab-' + t));
-  if (location.hash !== '#' + t) history.replaceState(null, '', '#' + t);
+  if (location.hash.split('&')[0] !== '#' + t) history.replaceState(null, '', '#' + t);
   render();
   if (t === 'aircraft') setTimeout(() => airMap && airMap.invalidateSize(), 50);
 }
@@ -108,19 +109,19 @@ const STATE = {
 };
 let APP = 'Waveglass Station';
 function renderStatus() {
-  const pill = $('#state-pill');
-  if (!live) { pill.className = 'pill err'; $('#state-text').textContent = 'Station not reachable'; return; }
+  const dot = $('#state-dot');
+  if (!live) { dot.className = 'dot err'; $('#state-text').textContent = 'Station not reachable'; $('#foot-dot').className = 'dot err'; return; }
   const [txt, cls] = STATE[live.activity] || ['…', ''];
-  pill.className = 'pill ' + cls;
-  $('#state-text').textContent = txt;
-  $('#place').textContent = live.place || 'Radio logger';
+  dot.className = 'dot ' + cls; $('#foot-dot').className = 'dot ' + cls;
+  $('#state-text').textContent = txt + (live.place ? ' · ' + live.place : '');
+  renderNav();
   if (live.app && live.app !== APP) { APP = live.app; $$('#app-name, .app-name').forEach(e => e.textContent = APP); }
   const nLive = live.onAir.filter(s => s.live).length;
   document.title = (nLive ? `(${nLive}) ` : '') + APP;
   if (!live.setupDone && settings && !setupShown) showSetup();
 
   const titles = {
-    'scanning': 'Scanning the airwaves',
+    'scanning': 'Listening',
     'fm-names': 'Reading FM station names',
     'aircraft': 'Listening for aircraft',
     'recording': 'Recording a transmission',
@@ -131,15 +132,31 @@ function renderStatus() {
   $('#hero-title').textContent = titles[live.activity] || '';
   let detail = live.detail;
   if (live.activity === 'scanning')
-    detail = `Checking ${live.hopsPerSweep} slices of the radio spectrum over and over. Now at ${mhz(live.hop, 1)}.`;
+    detail = `Sweeping ${live.hopsPerSweep} slices of spectrum, ${live.sweepSeconds ? live.sweepSeconds.toFixed(1) + ' s' : 'a few seconds'} per sweep. Now at ${mhz(live.hop, 1)}.`;
   if (live.activity === 'recording' && live.recording)
     detail = `Someone is talking on ${mhz(live.recording.freq)}. Scanning carries on when they stop.`;
   $('#hero-detail').textContent = detail;
   $('#h-sweep').textContent = live.sweepSeconds ? live.sweepSeconds.toFixed(1) : '–';
   $('#h-scanned').textContent = live.scannedTotal ? dur(live.scannedTotal) : '–';
   $('#h-up').textContent = dur(live.now - live.started);
-  $('#foot').textContent = `${APP} ${live.version} · ${live.receiverName || 'no receiver'} · gain ${live.gain} dB · input ${live.level} dBFS · ${n0(live.sweepsTotal)} sweeps logged` +
+  $('#foot').textContent = `${live.receiverName || 'No receiver'} · gain ${live.gain} dB · input ${live.level} dBFS · ${n0(live.sweepsTotal)} sweeps · ${APP} ${live.version}` +
     (live.samplesLost ? ` · ${n0(live.samplesLost)} samples lost` : '');
+}
+
+function renderNav() {
+  const set = (id, t) => { const e = $('#nav-' + id); if (e && e.textContent !== t) e.textContent = t; };
+  const nLive = live ? live.onAir.filter(x => x.live).length : 0;
+  set('now', !live ? '' : live.activity === 'recording' ? 'Recording a call' : nLive ? `${nLive} on air now` : (STATE[live.activity] || [''])[0]);
+  if (hist) {
+    const t = hist.totals;
+    set('activity', `${n0(t.transmissions)} calls logged`);
+    set('busy', `${n0(t.channels)} channels`);
+    set('transmitters', `${n0(t.regulars)} regulars`);
+    set('fm', t.stations ? `${t.named} of ${t.stations} named` : 'None yet');
+    set('aircraft', `${n0(t.aircraft)} heard`);
+  }
+  set('recordings', clips ? `${n0(clips.count)} kept` : '');
+  if (settings) set('settings', settings.share ? (settings.grid ? 'On Atlas · ' + settings.grid.slice(0, settings.gridPrecise ? 8 : 6) : 'Atlas needs a location') : 'Atlas off');
 }
 
 function renderTiles() {
@@ -147,7 +164,7 @@ function renderTiles() {
   const t = hist.totals;
   const tiles = [
     [n0(t.channels), 'channels found', 'busy'],
-    [n0(t.transmissions), 'transmissions logged', 'activity'],
+    [n0(t.transmissions), 'calls logged', 'activity'],
     [n0(t.regulars), 'regular transmitters', 'transmitters'],
     [`${t.named}<small style="font-size:14px;color:var(--faint)"> / ${t.stations}</small>`, 'FM stations named', 'fm'],
     [n0(t.aircraft), 'aircraft heard', 'aircraft'],
@@ -516,10 +533,9 @@ function renderPlanes() {
 function renderSettings() {
   if (!settings) return;
   $('#band-toggles').innerHTML = settings.bands.map(b => `
-    <label class="toggle ${b.enabled ? 'on' : ''}">
-      ${icon(b.id)}
-      <span class="main"><b>${esc(b.name)}</b><small>${esc(b.subtitle)} · ${mhz(b.lo, 0).replace(' MHz', '')}–${mhz(b.hi, 0)}</small><small style="color:var(--faint);margin-top:4px">${esc(b.about)}</small></span>
-      <input type="checkbox" class="switch" data-band="${b.id}" ${b.enabled ? 'checked' : ''}>
+    <label class="item band-item" title="${esc(b.about)}">
+      <div class="band-row">${icon(b.id)}<div class="lbl"><b>${esc(b.name)}</b><small>${esc(b.subtitle)} · ${mhz(b.lo, b.hi - b.lo < 2e6 ? 1 : 0).replace(' MHz', '')}–${mhz(b.hi, b.hi - b.lo < 2e6 ? 1 : 0)}</small></div></div>
+      <div class="ctl"><input type="checkbox" class="switch" data-band="${b.id}" ${b.enabled ? 'checked' : ''}></div>
     </label>`).join('');
   $('#s-air').value = String(settings.aircraftMinutes);
   if (!$('#s-air').value) $('#s-air').value = '1';
@@ -527,14 +543,14 @@ function renderSettings() {
   $('#s-gain').value = settings.gain; $('#s-gain-v').textContent = settings.gain + ' dB';
   $('#s-thr').value = settings.threshold; $('#s-thr-v').textContent = settings.threshold + ' dB';
   $('#s-ppm').value = settings.ppm;
-  $('#s-place').value = settings.place;
-  $('#s-antenna').value = settings.antenna;
-  $('#s-grid').value = settings.grid;
-  $('#s-precise').checked = settings.gridPrecise;
+  if (document.activeElement !== $('#s-place')) $('#s-place').value = settings.place;
+  if (document.activeElement !== $('#s-antenna')) $('#s-antenna').value = settings.antenna;
+  if (document.activeElement !== $('#s-grid')) $('#s-grid').value = settings.grid;
+  renderLocation();
   $('#s-rx').innerHTML = `<option value="auto">Automatic</option>` + settings.receivers.map(r =>
     `<option value="${r.id}">${esc(r.label)}${r.attached ? '' : ' (not plugged in)'}</option>`).join('');
   $('#s-rx').value = settings.receiver;
-  $('#rx-now').textContent = settings.receiverName ? 'using: ' + settings.receiverName : 'no receiver found';
+  $('#rx-now').textContent = settings.receiverName ? 'In use: ' + settings.receiverName + '. Automatic picks whichever is plugged in.' : 'None found. Automatic picks whichever is plugged in.';
   $('#s-light').checked = settings.light;
   $('#s-record').value = String(settings.record);
   $('#s-transcribe').checked = settings.transcribe;
@@ -549,14 +565,14 @@ function renderSettings() {
   $('#s-al-air').checked = settings.alertAircraft;
   $('#s-share').checked = settings.share;
   $('#share-state').textContent = !settings.share ? 'Off. Nothing is sent.'
-    : !settings.grid ? 'On, waiting for your grid square (below). Nothing is sent until it is set.'
-    : settings.grid.length == 4 ? 'On, with only a 4-character grid square (about 100 km). Press Find mine below, or add two more characters, so the map can place it to about 5 km. '
+    : !settings.grid ? 'Waiting for the location above. Nothing is sent until it is set.'
+    : settings.grid.length == 4 ? 'The location above is only a rough square (about 185 × 111 km). Set it more exactly so the map can place the station to about 5 km.'
     : (settings.shareQueued ? `On. ${settings.shareQueued} summar${settings.shareQueued == 1 ? 'y is' : 'ies are'} waiting for the internet. ` : 'On. ')
       + (settings.shareStatus && settings.shareStatus != 'Sent' ? settings.shareStatus + ' ' : '')
       + (settings.shareLast ? 'Last sent ' + ago(settings.shareLast) + '. ' : '')
       + (!settings.shareQueued && settings.shareNext > Date.now() / 1000 ? 'The next summary is made ' + until(settings.shareNext) + '.' : '')
       + (settings.clockSynced ? '' : ' The clock has not been set from the internet yet, so the hours may be off; the summary says so.');
-  $('#data-dir').textContent = `The history is kept in ${settings.dataDir} on the station's computer and saved every minute.`;
+  $('#data-dir').textContent = `Everything is kept in ${settings.dataDir} on the station's computer, saved every ${settings.light ? '5 minutes' : 'minute'}.`;
 }
 
 async function saveSettings(partial, quiet) {
@@ -605,7 +621,12 @@ $('#test-alert').addEventListener('click', async () => {
   try { await post('/api/alert-test', {}); $('#alert-msg').textContent = 'Sent. Check your phone.'; }
   catch (e) { $('#alert-msg').textContent = e.message; }
 });
-$('#s-precise').addEventListener('change', async e => { if (!(await saveSettings({ gridPrecise: e.target.checked }))) e.target.checked = !e.target.checked; });
+$('#s-prec').addEventListener('click', e => { const b = e.target.closest('[data-p]'); if (b) saveSettings({ gridPrecise: b.dataset.p === '1' }); });
+$('#s-place').addEventListener('change', e => saveSettings({ place: e.target.value.trim() }).then(poll));
+$('#s-antenna').addEventListener('change', e => saveSettings({ antenna: e.target.value.trim() }));
+$('#s-grid').addEventListener('change', e => setGrid(e.target.value.trim()));
+$('#loc-paste').addEventListener('change', e => { const g = fromPosition(e.target.value); if (g) { e.target.value = ''; setGrid(g); } else if (e.target.value.trim()) toast('Those don’t look like map coordinates. Try something like -33.92, 18.42.'); });
+$('#loc-here').addEventListener('click', () => here(g => setGrid(g)));
 $('#s-share').addEventListener('change', async e => { if (!(await saveSettings({ share: e.target.checked }))) e.target.checked = false; });
 $('#share-now').addEventListener('click', async () => {
   try { await post('/api/atlas-send', {}); toast('Sending…'); setTimeout(async () => { settings = await get('/api/settings'); renderSettings(); }, 4000); }
@@ -620,7 +641,10 @@ function showSetup() {
   $('#su-bands').innerHTML = settings.bands.map(b => `<label class="su-band">${icon(b.id)}<span><b>${esc(b.name)}</b><small>${esc(b.subtitle)}</small></span>
     <input type="checkbox" class="switch" value="${b.id}" ${b.enabled || (!settings.bands.some(x => x.enabled) && def.includes(b.id)) ? 'checked' : ''}></label>`).join('');
   $('#su-place').value = settings.place || '';
-  $('#su-grid').value = settings.grid || '';
+  if (!$('#su-grid').value) $('#su-grid').value = settings.grid || '';
+  $('#su-find').hidden = !(window.isSecureContext && navigator.geolocation);
+  $('#su-site').href = locateUrl();
+  suGrid();
   $('#su-share').checked = settings.share;
   $('#su-rx').textContent = live && live.receiverName ? `Receiver found: ${live.receiverName}.` : 'No receiver is plugged in yet. Plug one in any time and listening starts by itself.';
   $('#setup').hidden = false;
@@ -629,13 +653,8 @@ $('#su-done').addEventListener('click', async () => {
   const scan = $$('#su-bands input:checked').map(x => x.value);
   if (!scan.length) return toast('Pick at least one');
   const ok = await saveSettings({ scan, place: $('#su-place').value.trim(), record: +$('#su-record').value,
-    grid: $('#su-grid').value.trim(), share: $('#su-share').checked, setupDone: true }, true);
+    grid: suGrid() || '', share: $('#su-share').checked, setupDone: true }, true);
   if (ok) { $('#setup').hidden = true; poll(); }
-});
-$('#save').addEventListener('click', async () => {
-  const ok = await saveSettings({ place: $('#s-place').value.trim(), antenna: $('#s-antenna').value.trim(), grid: $('#s-grid').value.trim() }, true);
-  $('#save-msg').textContent = ok ? 'Saved.' : '';
-  if (ok) { setTimeout(() => $('#save-msg').textContent = '', 2500); poll(); }
 });
 function maidenhead(lat, lon) {      // 8 characters: field, square, subsquare, extended square
   lon = Math.min(Math.max(lon + 180, 0), 359.999999); lat = Math.min(Math.max(lat + 90, 0), 179.999999);
@@ -646,15 +665,109 @@ function maidenhead(lat, lon) {      // 8 characters: field, square, subsquare, 
     sub(Math.floor(lo2 * 12)) + sub(Math.floor(la1 * 24)) +
     Math.floor(lo2 * 12 % 1 * 10) + Math.floor(la1 * 24 % 1 * 10);
 }
-function findGrid(input, saved) {
-  if (!navigator.geolocation) return toast('This browser can’t share a location. Look up your grid square online.');
-  /* only the 8-character square (under 1 km) is kept from the position, which stays in the
-     browser; Atlas gets 6 of them unless "Share it to about 1 km" is on */
-  navigator.geolocation.getCurrentPosition(p => { $(input).value = maidenhead(p.coords.latitude, p.coords.longitude); toast(saved); },
-    () => toast('Location isn’t available here (browsers only allow it on this computer or over https). Type it instead.'), { timeout: 8000, maximumAge: 3600e3 });
+// ---- location ----
+/* A grid square (Maidenhead locator) names an area: 2 letters for a 20° × 10° field,
+   2 digits for a 2° × 1° square, 2 letters for a 5′ × 2.5′ subsquare, 2 digits for a
+   tenth of that. The station keeps up to 8 characters; Atlas gets 6, or 8 if chosen. */
+function gridBox(g) {
+  g = (g || '').trim();
+  if (!/^[A-Ra-r]{2}\d{2}([A-Xa-x]{2}(\d{2})?)?$/.test(g)) return null;
+  g = g.slice(0, 2).toUpperCase() + g.slice(2, 4) + g.slice(4, 6).toLowerCase() + g.slice(6);
+  let lon = (g.charCodeAt(0) - 65) * 20 - 180 + +g[2] * 2, lat = (g.charCodeAt(1) - 65) * 10 - 90 + +g[3], w = 2, h = 1;
+  if (g.length >= 6) { lon += (g.charCodeAt(4) - 97) * (2 / 24); lat += (g.charCodeAt(5) - 97) * (1 / 24); w = 2 / 24; h = 1 / 24; }
+  if (g.length >= 8) { lon += +g[6] * (w / 10); lat += +g[7] * (h / 10); w /= 10; h /= 10; }
+  return { g, lat: lat + h / 2, lon: lon + w / 2 };
 }
-$('#find-grid').addEventListener('click', () => findGrid('#s-grid', 'Found it. Press Save to keep it.'));
-$('#su-find').addEventListener('click', () => findGrid('#su-grid', 'Found it. Check it looks right.'));
+function sizeAt(lat, wDeg, hDeg) {
+  const fmt = km => km >= 10 ? Math.round(km).toLocaleString() + ' km' : km >= 1 ? km.toFixed(1) + ' km' : Math.round(km * 100) * 10 + ' m';
+  return `${fmt(wDeg * 111.32 * Math.cos(lat * Math.PI / 180))} × ${fmt(hDeg * 110.57)}`;
+}
+// a position pasted from a maps app: "-33.92, 18.42", or a Google or Apple Maps link
+function fromPosition(text) {
+  const m = String(text).match(/(-?\d{1,2}\.\d+)\s*[,;\s]\s*(-?\d{1,3}\.\d+)/);
+  if (!m) return null;
+  const lat = +m[1], lon = +m[2];
+  if (!(Math.abs(lat) <= 90 && Math.abs(lon) <= 180)) return null;
+  return maidenhead(lat, lon);
+}
+async function setGrid(g) {
+  const ok = await saveSettings({ grid: g }, true);
+  if (ok) toast(g ? `Location set: ${settings.grid}` : 'Location cleared');
+  return ok;
+}
+function here(done) {
+  if (!window.isSecureContext || !navigator.geolocation)
+    return toast('This page can’t ask for your location over a local address. Use the Waveglass website button, or paste a position.');
+  navigator.geolocation.getCurrentPosition(p => done(maidenhead(p.coords.latitude, p.coords.longitude)),
+    () => toast('The location wasn’t shared. Paste a position instead.'), { timeout: 10000, maximumAge: 3600e3 });
+}
+const LOCATE = 'https://erikthiart.com/waveglass/locate/';
+function locateUrl() { return LOCATE + '?return=' + encodeURIComponent(location.origin + location.pathname + '#settings'); }
+
+function renderLocation() {
+  const box = gridBox(settings.grid), precise = !!settings.gridPrecise;
+  const g = box ? box.g : '', lat = box ? box.lat : -34;
+  const code = $('#loc-code');
+  code.textContent = box ? g : 'Not set yet';
+  code.className = box ? '' : 'unset';
+  const sentLen = box ? Math.min(g.length, precise ? 8 : 6) : 0;
+  $('#loc-size').textContent = !box ? 'Use one of the ways below.'
+    : g.length < 6 ? 'Only a rough square so far (about ' + sizeAt(lat, 2, 1) + '). Set it more exactly below.'
+    : `Atlas sees ${g.slice(0, sentLen)}: an area about ${sizeAt(lat, sentLen == 8 ? 2 / 240 : 2 / 24, sentLen == 8 ? 1 / 240 : 1 / 24)}.`;
+  const parts = [
+    [g.slice(0, 2) || 'JF', 'Field', `a region about ${sizeAt(lat, 20, 10)}`],
+    [g.slice(2, 4) || '96', 'Square', `about ${sizeAt(lat, 2, 1)}`],
+    [g.slice(4, 6) || 'fb', 'Subsquare', `about ${sizeAt(lat, 2 / 24, 1 / 24)}`],
+    [g.slice(6, 8) || '··', 'Extended square', `about ${sizeAt(lat, 2 / 240, 1 / 240)}`],
+  ];
+  $('#loc-parts').innerHTML = parts.map(([c, name, size], i) =>
+    `<div class="${i * 2 < sentLen ? 'sent' : ''}"><b class="${i * 2 < g.length ? '' : 'off'}">${esc(c)}</b><small><span style="color:var(--frost)">${name}</span>, ${size}</small></div>`).join('');
+  $('#loc-map').innerHTML = locMap(box);
+  $$('#s-prec button').forEach(b => b.classList.toggle('on', (b.dataset.p === '1') === precise));
+  $('#prec-note').textContent = precise
+    ? 'About 1 km: 8 characters, enough to pick out a street or a building. Fine for a station on a hill, at a club or at work.'
+    : 'About 5 km: 6 characters, a neighbourhood rather than a house. Recommended.';
+  const secure = window.isSecureContext && !!navigator.geolocation;
+  $('#loc-here').hidden = !secure;
+  $('#loc-site').href = locateUrl();
+  $('#loc-how').textContent = secure ? 'Your browser asks first. Only the square is kept, never the exact position.'
+    : 'Browsers only give a location to secure (https) pages, so the Waveglass website works it out on your phone or computer and sends back just the square. Nothing is stored there.';
+}
+function locMap(box) {
+  // the square, the subsquare inside it, and the extended square inside that
+  const g = box ? box.g : '';
+  const sx = g.length >= 6 ? g.charCodeAt(4) - 97 : 5, sy = g.length >= 6 ? g.charCodeAt(5) - 97 : 1;
+  const ex = g.length >= 8 ? +g[6] : 0, ey = g.length >= 8 ? +g[7] : 8;
+  const W = 120, H = 72, X2 = 205, lat = box ? box.lat : -34;
+  let s = `<rect x="0.5" y="0.5" width="${W}" height="${H}" rx="4" fill="rgba(255,255,255,.03)" stroke="rgba(255,255,255,.25)"/>`;
+  for (let i = 1; i < 24; i++) s += `<path d="M${(i * W / 24).toFixed(1)} 1V${H}M1 ${(i * H / 24).toFixed(1)}H${W}" stroke="rgba(255,255,255,.05)"/>`;
+  const cx = sx * W / 24, cy = H - (sy + 1) * H / 24;
+  s += `<rect x="${cx}" y="${cy}" width="${W / 24}" height="${H / 24}" fill="#2ec4b6"/>`;
+  s += `<path d="M${cx + W / 24} ${cy}L${X2} 0.5M${cx + W / 24} ${cy + H / 24}L${X2} ${H}" stroke="rgba(46,196,182,.35)"/>`;
+  s += `<rect x="${X2 + .5}" y="0.5" width="${W}" height="${H}" rx="4" fill="rgba(46,196,182,.08)" stroke="rgba(46,196,182,.6)"/>`;
+  for (let i = 1; i < 10; i++) s += `<path d="M${X2 + i * W / 10} 1V${H}M${X2 + 1} ${i * H / 10}H${X2 + W}" stroke="rgba(255,255,255,.06)"/>`;
+  s += `<rect x="${X2 + ex * W / 10}" y="${H - (ey + 1) * H / 10}" width="${W / 10}" height="${H / 10}" fill="${g.length >= 8 ? '#f5f5f7' : 'rgba(255,255,255,.22)'}"/>`;
+  s += `<text x="0" y="${H + 16}">Square ${g.slice(0, 4) || 'JF96'}, ${sizeAt(lat, 2, 1)}</text>`;
+  s += `<text x="${X2}" y="${H + 16}">Subsquare ${g.slice(4, 6) || 'fb'}, ${sizeAt(lat, 2 / 24, 1 / 24)}</text>`;
+  s += `<text x="${X2}" y="${H + 30}">each small cell ${sizeAt(lat, 2 / 240, 1 / 240)}</text>`;
+  return s;
+}
+// back from the Waveglass website: #settings&grid=JF96fb08
+function gridFromHash() {
+  const m = location.hash.match(/[&?]grid=([A-Za-z0-9]{4,8})/);
+  if (!m) return;
+  history.replaceState(null, '', location.pathname + location.search + '#' + (location.hash.slice(1).split('&')[0] || 'settings'));
+  if (live && live.setupDone) setGrid(m[1]);
+  else { $('#su-grid').value = m[1]; suGrid(); }
+}
+function suGrid() {             // the setup's location box: a position or a square
+  const v = $('#su-grid').value.trim();
+  const g = fromPosition(v) || (gridBox(v) ? gridBox(v).g : null);
+  $('#su-grid-out').textContent = !v ? '' : g ? `Grid square ${g}. Atlas sees ${g.slice(0, 6)}, an area about ${sizeAt(gridBox(g).lat, 2 / 24, 1 / 24)}.` : 'That isn’t a position or a grid square yet.';
+  return g;
+}
+$('#su-grid').addEventListener('input', suGrid);
+$('#su-find').addEventListener('click', () => here(g => { $('#su-grid').value = g; suGrid(); }));
 
 // ---- loop ----
 function render() {
@@ -694,6 +807,7 @@ function loadNow() {
   try { settings = await get('/api/settings'); } catch {}
   await Promise.all([poll(), loadHistory()]);
   showTab(tab);
+  gridFromHash();
   setInterval(() => { if (!document.hidden) poll(); }, 1500);
   setInterval(() => { if (!document.hidden) loadHistory(); }, 10000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) { poll(); loadHistory(); } });
