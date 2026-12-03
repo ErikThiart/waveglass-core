@@ -6,8 +6,8 @@
 class Msi2500Sdr < Formula
   desc "Waveglass Core: driver for Mirics MSi2500/MSi001 USB SDR receivers"
   homepage "https://github.com/ErikThiart/waveglass-core"
-  url "https://github.com/ErikThiart/waveglass-core/archive/refs/tags/v1.0.0.tar.gz"
-  sha256 "REPLACE_WITH_SHA256_OF_THE_TAG_TARBALL"
+  url "https://github.com/ErikThiart/waveglass-core/archive/refs/tags/v1.0.1.tar.gz"
+  sha256 "d3eb1fc7dccd86c6a7fb7f6f81e2dcc61d7fdd046553e805d4f5e7be86c7dad4"
   license "MIT"
   head "https://github.com/ErikThiart/waveglass-core.git", branch: "main"
 
