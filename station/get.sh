@@ -29,7 +29,10 @@ command -v sudo >/dev/null || SUDO=""
 say "1/4  Installing what it needs to build"
 if command -v apt-get >/dev/null; then
     $SUDO apt-get update -qq
-    $SUDO apt-get install -y -qq build-essential git curl pkg-config libusb-1.0-0-dev librtlsdr2 cmake >/dev/null
+    # the RTL-SDR library is librtlsdr2 on newer Ubuntu/Debian, librtlsdr0 on Raspberry Pi OS and older ones
+    RTL=librtlsdr2
+    LC_ALL=C apt-cache policy librtlsdr2 2>/dev/null | grep -q "Candidate: [0-9]" || RTL=librtlsdr0
+    $SUDO apt-get install -y -qq build-essential git curl pkg-config libusb-1.0-0-dev "$RTL" cmake >/dev/null
 elif command -v dnf >/dev/null; then
     $SUDO dnf install -y -q gcc make git curl pkgconf-pkg-config libusb1-devel rtl-sdr cmake
 elif command -v pacman >/dev/null; then
