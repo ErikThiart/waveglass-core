@@ -1,81 +1,93 @@
 # Waveglass Core
 
-A driver for the cheap USB radio receivers built on the Mirics MSi2500 chip: the original SDRplay RSP1 and the many "MSI.SDR" clones (USB ID `1df7:2500`). It runs in userspace on top of libusb, so macOS needs no kernel extension, and it ships with a signal-processing library, command-line tools and a SoapySDR module.
+[![CI](https://github.com/ErikThiart/waveglass-core/actions/workflows/ci.yml/badge.svg)](https://github.com/ErikThiart/waveglass-core/actions/workflows/ci.yml)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24787758.svg)](https://doi.org/10.5281/zenodo.24787758)
 
-Version 1.0.1. MIT licence. It is part of [Waveglass](https://erikthiart.com/waveglass/).
+Waveglass Core is a userspace driver for USB radio receivers built on the Mirics MSi2500 and MSi001 chips: the SDRplay RSP1 and the many "MSI.SDR" clones. It runs on macOS and Linux through libusb, with no kernel extension, and includes a signal-processing library, command-line tools and a SoapySDR module.
 
-Waveglass is four pieces, and two of them are open source:
+[API reference](docs/API.md) · [DSP guide](docs/DSP.md) · [Paper](https://doi.org/10.5281/zenodo.24787758) · [Research log](docs/research/log.md) · [Changelog](CHANGELOG.md)
 
-- **Waveglass Core**, the driver and signal-processing library: everything below.
-- **[Waveglass Station](https://github.com/ErikThiart/waveglass-station)**, the always-on logger for Linux and the Raspberry Pi, in its own repository. Its page on the website is [erikthiart.com/waveglass/station](https://erikthiart.com/waveglass/station/).
-- **[Waveglass for Mac](https://erikthiart.com/waveglass/)**, the desktop app, built on this driver. It isn't open source; download it from the website.
-- **[Waveglass Atlas](https://erikthiart.com/waveglass/atlas/)**, a community map of how busy the radio bands are, fed by the app and by Station, with an open dataset.
+## Install
 
-The research behind the driver is written up as a paper, published on Zenodo as [doi:10.5281/zenodo.24787758](https://doi.org/10.5281/zenodo.24787758) (source in [`docs/paper/`](docs/paper/)) and drawn from the lab notebook in [`docs/research/log.md`](docs/research/log.md). If you use the driver or its measurements in your own work, please cite the paper; [CITATION.cff](CITATION.cff) has the details.
-
-## Quick start
+macOS, with [Homebrew](https://brew.sh):
 
 ```bash
-# macOS
 brew install ErikThiart/sdr/msi2500-sdr
+```
 
-# Debian, Ubuntu, Raspberry Pi OS: download the .deb files for your machine
-# from https://github.com/ErikThiart/waveglass-core/releases, then
+Debian, Ubuntu and Raspberry Pi OS: download the two `.deb` files for your architecture (`amd64` or `arm64`) from the [latest release](https://github.com/ErikThiart/waveglass-core/releases/latest), then:
+
+```bash
 sudo apt install ./msi2500-sdr_*.deb ./soapysdr-module-msi2500_*.deb
 ```
 
-Plug the receiver in (on Linux, unplug and replug it once after installing) and check that it's found:
+On Linux, unplug the receiver and plug it back in once after installing.
+
+### Building from source
+
+You need a C compiler, libusb and pkg-config:
+
+```bash
+brew install libusb pkg-config                                  # macOS
+sudo apt install build-essential libusb-1.0-0-dev pkg-config    # Debian, Ubuntu
+```
+
+```bash
+make                # libraries and tools, in build/
+make test           # unit and API tests, no receiver needed
+make hwtest         # tests against a plugged-in receiver
+sudo make install   # into /usr/local
+```
+
+On Linux, run `sudo linux/setup.sh` once. It installs a udev rule so the receiver works without root, and keeps the kernel's own `msi2500` driver from claiming it. `--remove` undoes both. To build the Debian packages, run `packaging/debian/build-deb.sh`.
+
+## Quick start
+
+Check that the receiver is found:
 
 ```bash
 msi_info
 ```
 
-Then record 10 seconds of an FM station and turn it into a WAV file. This one is at 104.9 MHz; the receiver is tuned 300 kHz below it to keep the station clear of the centre spike:
+Record 10 seconds around an FM station and turn it into a WAV file. Tune 300 kHz below the station to keep it clear of the DC spike in the middle of the band, then tell the demodulator where it is:
 
 ```bash
 msi_rx -f 104.6e6 -s 2.4e6 -g 60 -n 24e6 -o fm.cs16
 msi_fm -o 300e3 fm.cs16 fm.wav
 ```
 
-To use the receiver in SDR++, GQRX, CubicSDR or GNU Radio, see [SoapySDR](#use-it-from-sdr-gqrx-cubicsdr-or-gnu-radio) below.
+Replace 104.6e6 with 300 kHz below a station you can receive.
 
-## Which receivers work
+## Hardware
 
-Anything that shows up as USB `1df7:2500`. `msi_info` tells you. The later SDRplay models (RSP1A, RSP2, RSPdx and newer) have different chips and USB IDs and are not supported.
+Any receiver that shows up as USB `1df7:2500` should work; `msi_info` says whether yours does. The later SDRplay models (RSP1A, RSP2, RSPdx and newer) use different chips and are not supported.
 
-All the testing so far was done on one unbranded clone, on macOS (Apple Silicon) and Linux (x86_64). CI also builds and tests on macOS Intel and Linux arm64.
+| | |
+|---|---|
+| Frequency | About 100 kHz to 2 GHz, with a gap from 250 to 420 MHz the MSi001 tuner can't reach |
+| Sample rate | 1.3 to 12.096 MS/s, delivered as interleaved int16 I/Q; no lost samples up to 12 MS/s in testing |
+| Gain | 0 to 102 dB, or automatic |
+| IF filters | All eight, 200 kHz to 8 MHz, with measured shapes in the [API reference](docs/API.md) |
+| Tested on | One unbranded clone, on macOS (Apple Silicon), Linux x86_64 and a Raspberry Pi 4 |
+| Built and tested in CI | macOS Apple Silicon and Intel, Linux x86_64 and arm64 |
 
-## What the driver does
+The driver also corrects the crystal error (measured from any FM stereo station), survives the receiver being unplugged mid-stream, holds back samples after a retune until the tuner has settled, and opens several receivers at once by USB port.
 
-- Tunes from about 100 kHz to 2 GHz, except 250–420 MHz, which the MSi001 tuner can't reach.
-- Sample rates from 1.3 to 12.096 MS/s, delivered as interleaved int16 I/Q. The USB wire format (14, 12, 10+2 or 8 bit) is picked from the rate.
-- No lost samples at any rate up to 12 MS/s in testing, and it tells you when one is lost.
-- Gain from 0 to 102 dB, or automatic. All eight IF filters (200 kHz to 8 MHz), with their measured shapes in the API guide.
-- Crystal calibration in ppm, measured from any FM stereo station.
-- Survives the receiver being unplugged and plugged back in mid-stream, restarts a stalled stream, and reports plug events as they happen.
-- Fast retuning for scanners: it holds back samples until the tuner has settled, timed from the device's own sample counter.
-- Several receivers at once, addressed by USB port.
-- Thread-safe C API, shared and static libraries, pkg-config, and universal macOS binaries.
+Known limits:
 
-The signal-processing library (`msi2500_dsp.h`) adds spectra, demodulators (wide FM with stereo, narrow FM, AM, USB, LSB, all with squelch), signal detection, RDS and Mode S / ADS-B. Wide FM at 12 MS/s uses about 4% of one core.
+- Clones vary. Spurs, crystal error and filter shapes on yours may differ from the unit measured here. Reports are welcome.
+- Below 50 MHz and above 960 MHz the tuner locks, but reception there hasn't been checked against real signals.
+- Tuning between 250 and 420 MHz returns `MSI_ERR_UNSUPPORTED` rather than noise.
+- No bias-T and no external clock input on this hardware.
+- Isochronous USB only. Bulk transfers never delivered data on this chip.
+- Windows is untested. libusb works there, but the receiver needs the WinUSB driver bound to it first (for example with Zadig).
 
-## Install from source
+## Using it
 
-You need libusb and pkg-config: `brew install libusb pkg-config` on macOS, or `sudo apt install build-essential libusb-1.0-0-dev pkg-config` on Debian and Ubuntu. On Linux, also run `sudo linux/setup.sh` once. It adds a udev rule so you don't need root, and stops the kernel's own `msi2500` driver from taking the receiver (`--remove` undoes it).
-
-```bash
-make              # libraries and tools in build/
-make test         # unit and API tests, no receiver needed
-make hwtest       # tests against a plugged-in receiver
-sudo make install # headers, libraries, pkg-config file and tools under /usr/local
-```
-
-To build the Debian packages yourself, run `packaging/debian/build-deb.sh`.
-
-## Use it from your own code
+### From C
 
 ```c
-#include "msi2500.h"
+#include <msi2500.h>
 
 static void on_iq(const int16_t *iq, size_t n, void *ctx) { /* n complex samples */ }
 
@@ -90,27 +102,17 @@ msi_stop_rx(dev);
 msi_close(dev);
 ```
 
-Link with `pkg-config --cflags --libs libmsi2500`. The full reference is [`docs/API.md`](docs/API.md), and the signal-processing guide is [`docs/DSP.md`](docs/DSP.md). Swift apps can add this repository as a Swift Package Manager dependency (product `MSI2500`; it needs libusb from Homebrew).
+Compile with `pkg-config --cflags --libs libmsi2500`. The API is thread-safe and follows semantic versioning: nothing in `msi2500.h` or `msi2500_dsp.h` will break before 2.0.
 
-The API follows semantic versioning: nothing in `msi2500.h` or `msi2500_dsp.h` breaks before 2.0.
+`msi2500_dsp.h` adds spectra, demodulators (wide FM with stereo, narrow FM, AM, USB and LSB, with squelch), signal detection, RDS and Mode S / ADS-B decoding. See the [DSP guide](docs/DSP.md).
 
-## Command-line tools
+### From Swift
 
-| Tool | What it does |
-|---|---|
-| `msi_info` | Shows the receiver's USB details. Read-only. |
-| `msi_rx` | Records I/Q to a file (raw complex int16) and reports stream health. |
-| `msi_psd` | Averaged spectrum of a recording: peaks, a text plot and CSV. |
-| `msi_fm` | Demodulates wide FM from a 2.4 MS/s recording to WAV, and measures the crystal error from the stereo pilot. |
-| `msi_glitch` | Checks a recording for unpacking errors and dropped samples. |
-| `msi_monitor` | Prints plug and unplug events as they happen. |
-| `msi_settle`, `msi_filters` | Measure retune settling and the IF filter shapes. Used for the research. |
+Add this repository as a Swift Package Manager dependency and use the `MSI2500` product. It needs libusb from Homebrew.
 
-Built from source, they are in `build/`.
+### From SDR++, GQRX, CubicSDR or GNU Radio
 
-## Use it from SDR++, GQRX, CubicSDR or GNU Radio
-
-The `soapy/` folder builds a [SoapySDR](https://github.com/pothosware/SoapySDR) module, which any SoapySDR application can use. The driver is built into the module, so nothing else needs installing. The `.deb` above already includes it.
+The SoapySDR module is included in the `.deb` packages. To build it yourself:
 
 ```bash
 cmake -S soapy -B build-soapy
@@ -119,38 +121,47 @@ sudo cmake --install build-soapy
 SoapySDRUtil --find="driver=msi2500"
 ```
 
-Without CMake, `make soapy` builds the same module into `build/soapy/`. Point SoapySDR at it, or copy it into the module folder that `SoapySDRUtil --info` lists:
+The driver is compiled into the module, so nothing else needs installing. In the application, pick "MSi2500 SDR". Its automatic gain mode is the driver's AGC, and "DC offset correction" turns on the driver's DC and image correction. Sample rates that are multiples of 2.048 MS/s carry a pair of internal tones, so the module leaves them out of its list.
 
-```bash
-make soapy
-SOAPY_SDR_PLUGIN_PATH=$PWD/build/soapy SoapySDRUtil --probe="driver=msi2500"
-```
+Without CMake, `make soapy` builds the same module into `build/soapy/`; point `SOAPY_SDR_PLUGIN_PATH` at that folder.
 
-In the application, choose "MSi2500 SDR". The gain mode is automatic gain, and "DC offset correction" turns on the driver's DC and mirror-image correction. Sample rates that are multiples of 2.048 MS/s carry a built-in pair of tones, so the module leaves them out of its list.
+### Command-line tools
 
-## Waveglass Station
+| Tool | |
+|---|---|
+| `msi_info` | Show the receiver's USB details (read-only) |
+| `msi_rx` | Record I/Q to a file (complex int16) and report stream health |
+| `msi_psd` | Averaged spectrum of a recording: peaks, a text plot and CSV |
+| `msi_fm` | Demodulate wide FM from a 2.4 MS/s recording to WAV, and measure the crystal error from the stereo pilot |
+| `msi_glitch` | Check a recording for unpacking errors and dropped samples |
+| `msi_monitor` | Print plug and unplug events |
+| `msi_settle`, `msi_filters` | Measure retune settling and IF filter shapes |
 
-[Waveglass Station](https://github.com/ErikThiart/waveglass-station) is an always-on radio logger for Linux and the Raspberry Pi, built on this library. Leave a computer running with a receiver plugged in, either this driver's MSi2500 or an RTL-SDR dongle. It scans the bands around the clock, logs each transmission, records and transcribes the channels you choose, and shows it all on a web page you can open on your phone. Its README says what has and hasn't been tried on real hardware. To install it on a Raspberry Pi or Linux machine, follow [the Station page](https://erikthiart.com/waveglass/station/); it's one line.
+`msi_glitch`, `msi_settle` and `msi_filters` are research tools: they are built in `build/` but not installed.
 
-## Known limits
-
-- Only one receiver has been tested in depth. Clones vary, so yours may have different spurs, crystal error and filter shapes. Reports are welcome.
-- HF (below 50 MHz) and L-band (above 960 MHz) tune and lock, but haven't been checked against real off-air signals yet.
-- No tuning from 250 to 420 MHz. The driver returns `MSI_ERR_UNSUPPORTED` there instead of handing you noise.
-- The hardware has no bias-T and no external clock input.
-- Isochronous USB only. Bulk transfers never delivered data on this chip.
-- Windows is untested. libusb works there, but the receiver first needs the WinUSB driver bound to it, for example with Zadig.
 
 ## How it was made
 
-The driver was written from published facts about the hardware. Other open-source drivers were read for those facts only, and no code was copied. [`docs/research/sources.md`](docs/research/sources.md) lists what was used. The lab notebook ([`docs/research/log.md`](docs/research/log.md)) has every measurement behind the numbers above, and [`docs/paper/`](docs/paper/) has the write-up.
+The driver was written from published facts about the hardware. Other open-source drivers were read for those facts only, and no code was copied; [docs/research/sources.md](docs/research/sources.md) lists what was used. Every measurement behind the numbers above is in the [research log](docs/research/log.md), and the write-up is in [docs/paper/](docs/paper/).
 
-## Contributing and security
+## Citing
 
-Bug reports and measurements from other receivers are very welcome as GitHub issues. Please include `msi_info` output. Report security problems privately, as described in [SECURITY.md](SECURITY.md).
+If you use the driver or its measurements, please cite the paper. [CITATION.cff](CITATION.cff) has the details, and GitHub's "Cite this repository" button formats them.
+
+> Thiart, E. (2026). *Waveglass Core: an open, clean-room driver and signal-processing stack for the Mirics MSi2500/MSi001 USB receiver, with measurements of a low-cost unit.* Zenodo. https://doi.org/10.5281/zenodo.24787758
+
+## Related projects
+
+Waveglass Core is the open-source base of [Waveglass](https://erikthiart.com/waveglass/).
+
+- [Waveglass Station](https://github.com/ErikThiart/waveglass-station) is an always-on radio logger for Linux and the Raspberry Pi, built on this library.
+- [Waveglass for Mac](https://erikthiart.com/waveglass/) is a desktop app for listening and scanning, built on this driver.
+- [Waveglass Atlas](https://erikthiart.com/waveglass/atlas/) is a public map of band activity, fed by the app and by Station.
+
+## Contributing
+
+Bug reports and measurements from other receivers are welcome as [issues](https://github.com/ErikThiart/waveglass-core/issues). Please include the output of `msi_info`. Report security problems privately, as described in [SECURITY.md](SECURITY.md).
 
 ## Licence
 
-MIT, copyright 2026 Erik Thiart. See [LICENSE](LICENSE).
-
-Made by [Erik Thiart](https://erikthiart.com).
+MIT. Copyright 2026 Erik Thiart. See [LICENSE](LICENSE).
