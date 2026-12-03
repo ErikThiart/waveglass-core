@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/statvfs.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -25,7 +26,7 @@
 
 static pthread_t worker;
 static char wstatus[200] = "Looking for whisper.cpp";
-static char found_bin[1300], found_model[1300];
+static char found_bin[1300], found_model[1300], found_vad[1300];
 
 const char *whisper_status(void) { return wstatus; }
 
@@ -87,6 +88,14 @@ static void prune(void)
 
 int clips_new_path(double t, double f, char *path, size_t n, char *name, size_t nn)
 {
+    /* never fill the disk: no new recordings with less than 300 MB free (a Pi's SD card
+       is often small, and the history must still be saved) */
+    struct statvfs v;
+    if (statvfs(S.dir, &v) == 0 && (double)v.f_bavail * v.f_frsize < 300e6) {
+        static double warned;
+        if (t - warned > 3600) { warned = t; logmsg("disk nearly full (under 300 MB free): not recording"); }
+        return -1;
+    }
     time_t s = (time_t)t;
     struct tm tm;
     localtime_r(&s, &tm);
@@ -180,7 +189,7 @@ static void find_whisper(void)
     const char *home = getenv("HOME");
     char base[1100];
     snprintf(base, sizeof base, "%s/whisper", S.dir);
-    found_bin[0] = found_model[0] = 0;
+    found_bin[0] = found_model[0] = found_vad[0] = 0;
 
     if (executable(S.set.whisper)) snprintf(found_bin, sizeof found_bin, "%s", S.set.whisper);
     else {
@@ -191,7 +200,9 @@ static void find_whisper(void)
         for (int i = 0; names[i] && !found_bin[0]; i++)
             if (find_in_path(names[i], c, sizeof c)) snprintf(found_bin, sizeof found_bin, "%s", c);
     }
-    if (S.set.whisper_model[0] && access(S.set.whisper_model, R_OK) == 0)
+    const char *em = getenv("WG_WHISPER_MODEL");          /* experiments */
+    if (em && access(em, R_OK) == 0) snprintf(found_model, sizeof found_model, "%s", em);
+    else if (S.set.whisper_model[0] && access(S.set.whisper_model, R_OK) == 0)
         snprintf(found_model, sizeof found_model, "%s", S.set.whisper_model);
     else {
         const char *models[] = { "ggml-base.en.bin", "ggml-base.bin", "ggml-tiny.en.bin", "ggml-tiny.bin", "ggml-small.en.bin", NULL };
@@ -205,16 +216,34 @@ static void find_whisper(void)
             }
         }
     }
+    /* Silero voice activity detection (whisper.cpp runs it): only stretches with speech
+       are transcribed, so hiss and data come out empty instead of made-up words */
+    {
+        const char *vads[] = { "ggml-silero-v6.2.0.bin", "ggml-silero-v5.1.2.bin", NULL };
+        char c[1200];
+        for (int i = 0; vads[i] && !found_vad[0]; i++) {
+            snprintf(c, sizeof c, "%s/%s", base, vads[i]);
+            if (access(c, R_OK) == 0) snprintf(found_vad, sizeof found_vad, "%s", c);
+            else if (home) {
+                snprintf(c, sizeof c, "%s/whisper.cpp/models/%s", home, vads[i]);
+                if (access(c, R_OK) == 0) snprintf(found_vad, sizeof found_vad, "%s", c);
+            }
+        }
+    }
     if (!S.set.transcribe) snprintf(wstatus, sizeof wstatus, "Transcripts are switched off");
     else if (!found_bin[0]) snprintf(wstatus, sizeof wstatus, "whisper.cpp isn't installed (see the README: install.sh --with-transcripts)");
     else if (!found_model[0]) snprintf(wstatus, sizeof wstatus, "whisper.cpp is installed but no model was found");
     else {
         const char *m = strrchr(found_model, '/');
-        snprintf(wstatus, sizeof wstatus, "Transcribing with whisper.cpp (%s)", m ? m + 1 : found_model);
+        snprintf(wstatus, sizeof wstatus, "Transcribing with whisper.cpp (%s%s%s)", m ? m + 1 : found_model,
+                 found_vad[0] ? ", Silero voice detection" : "", getenv("WG_RNNOISE") && voice_have_rnnoise() ? ", RNNoise" : "");
     }
 }
 
 /* Run whisper on one file; returns the text (malloc'd) or NULL. */
+/* A hint for whisper: the words two-way radio is full of (WG_NO_PROMPT=1 leaves it out) */
+static const char *PROMPT = "Two-way radio traffic. Copy, over. Roger. Standby. Go ahead. Affirmative. Negative. Say again. Out.";
+
 static char *transcribe(const char *wav)
 {
     char out[1400], txt[1500];
@@ -230,8 +259,14 @@ static char *transcribe(const char *wav)
         setpriority(PRIO_PROCESS, 0, 19);
         int nul = open("/dev/null", 1);
         if (nul >= 0) { dup2(nul, 1); dup2(nul, 2); }
-        execl(found_bin, found_bin, "-m", found_model, "-f", wav, "-t", threads, "-l", "auto", "-nt", "-np",
-              "-otxt", "-of", out, (char *)NULL);
+        const char *argv[32];
+        int a = 0;
+        argv[a++] = found_bin; argv[a++] = "-m"; argv[a++] = found_model; argv[a++] = "-f"; argv[a++] = wav;
+        argv[a++] = "-t"; argv[a++] = threads; argv[a++] = "-l"; argv[a++] = "auto"; argv[a++] = "-nt"; argv[a++] = "-np";
+        if (found_vad[0] && !getenv("WG_NO_VAD")) { argv[a++] = "--vad"; argv[a++] = "-vm"; argv[a++] = found_vad; }
+        if (!getenv("WG_NO_PROMPT")) { argv[a++] = "--prompt"; argv[a++] = PROMPT; }
+        argv[a++] = "-otxt"; argv[a++] = "-of"; argv[a++] = out; argv[a] = NULL;
+        execv(found_bin, (char *const *)argv);
         _exit(127);
     }
     int st = 0;
@@ -260,6 +295,20 @@ static char *transcribe(const char *wav)
     return r;
 }
 
+char *clips_transcribe_file(const char *wav, voice_stats_t *st, double *seconds)
+{
+    if (!found_bin[0]) find_whisper();
+    if (!found_bin[0] || !found_model[0]) return NULL;
+    char clean[1400];
+    snprintf(clean, sizeof clean, "%s/whisper-in-%d-%lx.wav", S.dir, (int)getpid(), (unsigned long)pthread_self());
+    double t0 = now_s();
+    const char *use = voice_prepare(wav, clean, st) == 0 ? clean : wav;
+    char *text = transcribe(use);
+    if (use == clean) unlink(clean);
+    if (seconds) *seconds = now_s() - t0;
+    return text;
+}
+
 static void *worker_main(void *arg)
 {
     (void)arg;
@@ -274,14 +323,20 @@ static void *worker_main(void *arg)
             if (S.clips[i].state == 0) { snprintf(file, sizeof file, "%s", S.clips[i].file); clip_file(&S.clips[i], path, sizeof path); break; }
         pthread_mutex_unlock(&S.lock);
         if (!file[0]) continue;
-        char *text = transcribe(path);
+        voice_stats_t vs;
+        char *text = clips_transcribe_file(path, &vs, NULL);
         /* whisper's markers for no speech */
         if (text && (!*text || strstr(text, "[BLANK_AUDIO]") || !strcmp(text, "[ Silence ]") || !strcmp(text, "(silence)"))) {
             free(text); text = strdup("");
         }
         pthread_mutex_lock(&S.lock);
         for (int i = 0; i < S.nclips; i++)
-            if (!strcmp(S.clips[i].file, file)) {
+            if (!strcmp(S.clips[i].file, file) && text && !*text) {
+                /* no speech in it: hiss, a carrier or data. Not worth keeping. */
+                logmsg("recording %s had no speech; removed", file);
+                remove_at(i);
+                break;
+            } else if (!strcmp(S.clips[i].file, file)) {
                 free(S.clips[i].text);
                 S.clips[i].text = text;
                 S.clips[i].state = text ? 1 : 2;

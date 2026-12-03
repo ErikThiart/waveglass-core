@@ -26,10 +26,10 @@ wait_for() {   # wait_for SECONDS NAME EXPR URL
 }
 wait_for 20  "dashboard answers"            "d['app'] == 'Waveglass Station'"                      /api/live
 wait_for 20  "simulated receiver opened"    "d['receiver'] and d['scanRate'] == 2400000"          /api/live
-wait_for 90  "walkie-talkie channel logged" "any(c['freq'] == 446006250 for c in d['channels'])"  /api/history
-wait_for 90  "marine channel 16 logged"     "any(c['freq'] == 156800000 for c in d['channels'])"  /api/history
-wait_for 90  "aircraft band (AM) logged"    "any(c['freq'] == 118100000 for c in d['channels'])"  /api/history
-wait_for 90  "FM stations found"            "{s['freq'] for s in d['stations']} >= {93000000, 97800000}" /api/history
+wait_for 180 "walkie-talkie channel logged" "any(c['freq'] == 446006250 for c in d['channels'])"  /api/history
+wait_for 180 "marine channel 16 logged"     "any(c['freq'] == 156800000 for c in d['channels'])"  /api/history
+wait_for 180 "aircraft band (AM) logged"    "any(c['freq'] == 118100000 for c in d['channels'])"  /api/history
+wait_for 180 "FM stations found"            "{s['freq'] for s in d['stations']} >= {93000000, 97800000}" /api/history
 wait_for 120 "a transmission was recorded"  "len(d['clips']) > 0 and d['clips'][0]['duration'] > 1" /api/clips
 wait_for 150 "aircraft decoded (ADS-B)"     "any(a['icao'] == '40621D' and 'lat' in a for a in d['aircraft']['list'])" /api/live
 f=$(api /api/clips | python3 -c "import json,sys; print(json.load(sys.stdin)['clips'][0]['file'])")

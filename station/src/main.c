@@ -59,6 +59,7 @@ static void usage(void)
            "  -l ADDR     address to listen on (default 0.0.0.0: this computer and the local network;\n"
            "              127.0.0.1 keeps it to this computer)\n"
            "  -d DIR      where the history is kept (default ~/.local/share/" APP_ID ")\n"
+           "  -T WAV      transcribe one recording the way the station does, print JSON, and exit\n"
            "  -r RX       receiver: auto, msi2500, rtlsdr or sim (a built-in simulator, for trying it out)\n"
            "  -w DIR      serve the dashboard files from DIR instead of the built-in copy (development)\n"
            "  -V          version\n", STATION_VERSION);
@@ -69,13 +70,15 @@ int main(int argc, char **argv)
     int port = 8457;
     const char *addr = "0.0.0.0", *dir = NULL;
     int c;
-    while ((c = getopt(argc, argv, "p:l:d:w:r:Vh")) != -1) {
+    const char *transcribe_only = NULL;
+    while ((c = getopt(argc, argv, "p:l:d:w:r:T:Vh")) != -1) {
         switch (c) {
         case 'p': port = atoi(optarg); break;
         case 'l': addr = optarg; break;
         case 'd': dir = optarg; break;
         case 'w': g_webdir = optarg; break;
         case 'r': g_receiver = optarg; break;
+        case 'T': transcribe_only = optarg; break;
         case 'V': printf(APP_NAME " %s (driver %s)\n", STATION_VERSION, msi_version()); return 0;
         default: usage(); return c == 'h' ? 0 : 2;
         }
@@ -100,6 +103,18 @@ int main(int argc, char **argv)
     if (mkdirs(S.dir) != 0) { logmsg("can't create %s: %s", S.dir, strerror(errno)); return 1; }
 
     chmod(S.dir, 0700);
+    if (transcribe_only) {           /* research: -T file.wav prints what the station would make of it */
+        voice_stats_t vs; double secs = 0;
+        char *t = clips_transcribe_file(transcribe_only, &vs, &secs);
+        sbuf b; sb_init(&b);
+        sb_puts(&b, "{\"file\":"); sb_jstr(&b, transcribe_only);
+        sb_printf(&b, ",\"rnnoise\":%d,\"rnSpeech\":%.3f,\"rnVad\":%.3f,\"gainDb\":%.1f,\"seconds\":%.2f,\"text\":",
+                  vs.rnnoise, vs.rn_speech, vs.rn_vad_mean, vs.gain_db, secs);
+        sb_jstr(&b, t ? t : ""); sb_puts(&b, "}\n");
+        fputs(b.s, stdout);
+        sb_free(&b); free(t);
+        return t ? 0 : 1;
+    }
     week_hour_init();
     S.started = now_s();
     S.activity = ACT_STARTING;

@@ -65,6 +65,7 @@ typedef struct {
     int     count;                  /* transmissions ever */
     double  first, last;
     int     alert;
+    double  digital_at;             /* last heard as data (steady level, no voice); not saved */
 } channel_t;
 
 typedef struct {
@@ -197,6 +198,8 @@ typedef struct {
     int    share;
     char   share_url[200];
     double share_last;
+    double share_next;          /* after a failed upload: not before this */
+    int    share_fails;
     char   share_status[160];
     int    setup_done;
 } settings_t;
@@ -234,6 +237,7 @@ typedef struct {
     uint64_t     air_messages;
     double       air_session_start, air_session_end, air_next;
     int          receiver_present;
+    int          simulated;      /* the simulator ran: its made-up traffic never goes to Atlas */
     int          gain_now;
     float        level_rms, level_peak;
     double       next_fm, fm_now;
@@ -283,6 +287,13 @@ void   clips_add(const char *name, double start, double dur, double freq, const 
 void   clips_json(sbuf *b, const char *query, int limit);       /* caller holds the lock */
 int    clips_delete(const char *name);
 const char *whisper_status(void);
+
+/* voice.c: a clean copy of a recording for the transcriber */
+typedef struct { int bandlimited, rnnoise, agc; float rn_vad_mean, rn_speech, gain_db; } voice_stats_t;
+int    voice_prepare(const char *in_wav, const char *out_wav, voice_stats_t *st);
+int    voice_have_rnnoise(void);
+/* clips.c, for experiments: transcribe one file the way the station does; malloc'd text or NULL */
+char  *clips_transcribe_file(const char *wav, voice_stats_t *st, double *seconds);
 
 /* notify.c: phone alerts and the Atlas upload */
 void   notify_start(void);

@@ -12,6 +12,7 @@
 #include "station.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -120,7 +121,13 @@ static void atlas_upload(int forced)
     pthread_mutex_lock(&S.lock);
     settings_t s = S.set;
     double now = now_s();
-    if (!s.share || !s.grid[0] || !s.share_url[0] || (!S.nch && !S.nbands) || (!forced && now - s.share_last < 7 * 86400)) {
+    if (S.simulated) {
+        if (forced) snprintf(S.set.share_status, sizeof S.set.share_status, "Not sent: the simulated receiver's traffic stays on this computer.");
+        pthread_mutex_unlock(&S.lock);
+        return;
+    }
+    if (!s.share || !s.grid[0] || !s.share_url[0] || (!S.nch && !S.nbands) ||
+        (!forced && (now - s.share_last < 7 * 86400 || now < s.share_next))) {
         if (forced && !s.grid[0]) snprintf(S.set.share_status, sizeof S.set.share_status, "Set the grid square first.");
         pthread_mutex_unlock(&S.lock);
         return;
@@ -141,14 +148,21 @@ static void atlas_upload(int forced)
     pthread_mutex_lock(&S.lock);
     if (code >= 200 && code < 300) {
         S.set.share_last = now_s();
+        S.set.share_fails = 0;
+        S.set.share_next = 0;
         snprintf(S.set.share_status, sizeof S.set.share_status, "Sent");
         logmsg("Atlas summary sent");
-    } else if (code == 0) {
-        snprintf(S.set.share_status, sizeof S.set.share_status, "Couldn't reach the map server. It will try again later.");
-        if (!forced) S.set.share_last = now_s() - 6 * 86400;     /* retry in a day */
     } else {
-        snprintf(S.set.share_status, sizeof S.set.share_status, "The map server refused the summary (HTTP %d).", code);
-        if (!forced) S.set.share_last = now_s() - 6 * 86400;
+        /* try again later, waiting longer each time: 30 min, 1 h, 2 h ... at most a day.
+           The summary is made afresh each try, and the server keeps one per station per
+           day, so a repeat never counts twice. */
+        S.set.share_fails++;
+        double wait = 1800 * pow(2, S.set.share_fails - 1);
+        if (wait > 86400) wait = 86400;
+        S.set.share_next = now_s() + wait;
+        if (code == 0) snprintf(S.set.share_status, sizeof S.set.share_status, "Couldn't reach the map server. It will try again by itself.");
+        else snprintf(S.set.share_status, sizeof S.set.share_status, "The map server refused the summary (HTTP %d). It will try again later.", code);
+        logmsg("Atlas summary not sent (HTTP %d); next try in %.0f minutes", code, wait / 60);
     }
     settings_save();
     pthread_mutex_unlock(&S.lock);
@@ -182,7 +196,7 @@ static void *notify_main(void *a)
             if (e && strcmp(e, "No alert service is set up yet.")) logmsg("alert not sent: %s", e);
         }
         if (upload_requested) { upload_requested = 0; atlas_upload(1); }
-        else if (now_s() - last_check > 3600) { last_check = now_s(); atlas_upload(0); }
+        else if (now_s() - last_check > 600) { last_check = now_s(); atlas_upload(0); }
     }
     return NULL;
 }

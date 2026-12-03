@@ -122,7 +122,7 @@ static void api_live(sbuf *b)
         sb_puts(b, ",\"bw\":"); sb_jnum(b, round(s->bandwidth / 100) * 100);
         sb_puts(b, ",\"since\":"); sb_jnum(b, since);
         sb_puts(b, ",\"last\":"); sb_jnum(b, s->last);
-        sb_printf(b, ",\"live\":%s", s->on_now ? "true" : "false");
+        sb_printf(b, ",\"live\":%s,\"digital\":%s", s->on_now ? "true" : "false", c && c->digital_at > now - 6 * 3600 ? "true" : "false");
         sb_printf(b, ",\"count\":%d,\"confirmed\":%s,\"reason\":", c ? c->count : 0,
                   (s->hits >= 2 || s->snr >= 18) ? "true" : "false");
         sb_jstr(b, s->reason);
@@ -267,8 +267,9 @@ static void api_history(sbuf *b)
         sb_puts(b, ",\"band\":"); sb_jstr(b, c->band);
         sb_puts(b, ",\"bandName\":"); sb_jstr(b, band_name(c->band));
         sb_puts(b, ",\"mode\":"); sb_jstr(b, mode_friendly(c->mode));
-        sb_printf(b, ",\"count\":%d,\"week\":%d,\"onAir\":%.0f,\"first\":%.0f,\"last\":%.0f,\"regulars\":%d,\"starred\":%s,\"profile\":",
-                  c->count, week, on, c->first, c->last, nx, c->alert ? "true" : "false");
+        sb_printf(b, ",\"count\":%d,\"week\":%d,\"onAir\":%.0f,\"first\":%.0f,\"last\":%.0f,\"regulars\":%d,\"starred\":%s,\"digital\":%s,\"profile\":",
+                  c->count, week, on, c->first, c->last, nx, c->alert ? "true" : "false",
+                  c->digital_at > now - 6 * 3600 ? "true" : "false");
         put_profile24(b, c->onair, ba ? ba->observed : NULL);
         sb_puts(b, "},");
     }
@@ -384,6 +385,7 @@ static void api_settings(sbuf *b)
               s->alert_starred ? "true" : "false", s->alert_new_xmtr ? "true" : "false", s->alert_aircraft ? "true" : "false");
     sb_printf(b, ",\"share\":%s,\"shareUrl\":", s->share ? "true" : "false"); sb_jstr(b, s->share_url);
     sb_puts(b, ",\"shareLast\":"); sb_jnum(b, s->share_last);
+    sb_puts(b, ",\"shareNext\":"); sb_jnum(b, fmax(s->share_next, s->share_last ? s->share_last + 7 * 86400 : 0));
     sb_puts(b, ",\"shareStatus\":"); sb_jstr(b, s->share_status);
     sb_printf(b, ",\"setupDone\":%s}", s->setup_done ? "true" : "false");
     pthread_mutex_unlock(&S.lock);
@@ -453,7 +455,6 @@ static const char *post_settings(const char *body)
     s.alert_aircraft = json_num(j, "alertAircraft", s.alert_aircraft) != 0;
     s.share = json_num(j, "share", s.share) != 0;
     s.setup_done = json_num(j, "setupDone", s.setup_done) != 0;
-    if (s.share && !s.grid[0] && !err) err = "Sharing needs your grid square, so the map knows roughly where the receiver is.";
     if (!err) {
         int replan = s.nscan != S.set.nscan || memcmp(s.scan, S.set.scan, sizeof s.scan) || s.gain != S.set.gain || s.ppm != S.set.ppm
                      || s.light != S.set.light;

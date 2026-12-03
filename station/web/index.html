@@ -182,7 +182,7 @@
       </div>
       <div class="card">
         <div class="card-head"><h2>Waveglass Atlas</h2></div>
-        <p class="hint" style="margin-top:0">Atlas is a community map of how busy the radio bands are, and an open research dataset. Sharing sends a small summary once a week: which channels are busy at which hours, with your grid square. No recordings, transcripts, names or exact times.</p>
+        <p class="hint" style="margin-top:0">Atlas is a free community map of how busy the radio bands are, and an open research dataset. It is on unless you turn it off: once a week the station sends a small summary of which channels were busy at which hours, with your 4-character grid square and a random station id. Never recordings, transcripts, names, exact times or your exact location.</p>
         <label class="row-set"><span><b>Share a weekly summary</b><br><small id="share-state"></small></span><input type="checkbox" id="s-share" class="switch"></label>
         <div class="actions"><button class="btn ghost" id="share-now" type="button">Send now</button><a class="link" href="/export/spectrum-summary.json" target="_blank">See exactly what is sent</a></div>
       </div>
@@ -270,7 +270,7 @@
   <div class="setup-card">
     <img src="/icon.svg" alt="" width="44" height="44">
     <h1>Welcome to <span class="app-name">Waveglass Station</span></h1>
-    <p>It listens to the radio around you day and night, and keeps a log of what it hears. Three quick choices and it's ready. You can change any of them later in Settings.</p>
+    <p>It listens to the radio around you day and night, and keeps a log of what it hears. A few quick choices and it's ready. You can change any of them later in Settings.</p>
     <div class="setup-step">
       <b>1. Give it a name</b>
       <input type="text" id="su-place" maxlength="60" placeholder="Kitchen window">
@@ -283,6 +283,15 @@
       <b>3. Record what people say?</b>
       <select id="su-record"><option value="1">Only channels I star</option><option value="2">Every voice channel</option><option value="0">Don't record</option></select>
       <small id="su-rx"></small>
+    </div>
+    <div class="setup-step">
+      <b>4. Roughly where is it?</b>
+      <span class="inline"><input type="text" id="su-grid" maxlength="6" placeholder="KF15"><button class="btn ghost" id="su-find" type="button">Find mine</button></span>
+      <small>A grid square: an area about 100 by 200 km. Your exact location never leaves this computer.</small>
+    </div>
+    <div class="setup-step share-step">
+      <label class="row-set"><span><b>5. Add your station to Waveglass Atlas</b></span><input type="checkbox" id="su-share" class="switch" checked></label>
+      <small>Atlas is a free community map of how busy the radio bands are, and an open research dataset. Once a week the station sends a small summary: which channels were busy at which hours, and your grid square. Never recordings, transcripts, names, exact times or your exact location. Turn it off here or any time in Settings.</small>
     </div>
     <div class="actions"><button class="btn" id="su-done">Start listening</button></div>
   </div>

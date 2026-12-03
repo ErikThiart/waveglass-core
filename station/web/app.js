@@ -42,6 +42,12 @@ function ago(t) {
   if (s < 86400) return Math.round(s / 3600) + ' h ago';
   return Math.round(s / 86400) + ' days ago';
 }
+function until(t) {
+  const s = t - Date.now() / 1000;
+  if (s < 3600) return 'within the hour';
+  if (s < 86400) return 'in about ' + Math.round(s / 3600) + ' h';
+  return 'in ' + Math.round(s / 86400) + ' days';
+}
 function clock(t) {
   const d = new Date(t * 1000), now = new Date();
   const hm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -162,7 +168,7 @@ function renderOnAir() {
   el.innerHTML = list.map(s => `
     <div class="row">${icon(s.band)}
       <div class="main"><div class="t1">${s.live ? '<span class="live-dot"></span>' : ''}<span class="freq">${mhz(s.freq)}</span> · ${esc(s.bandName)}</div>
-      <div class="t2">${esc(s.mode)} · ${s.count > 1 ? `heard ${n0(s.count)} times` : 'new channel'} · ${esc(s.reason)}</div></div>
+      <div class="t2">${s.digital ? 'Digital voice or data (can’t be listened to)' : esc(s.mode)} · ${s.count > 1 ? `heard ${n0(s.count)} times` : 'new channel'}${s.digital ? '' : ' · ' + esc(s.reason)}</div></div>
       <div class="side">${s.live ? 'on air ' + dur(live.now - s.since) : ago(s.last)}<br>${s.snr} dB</div>
       ${s.count ? starBtn(s.freq) : ''}
     </div>`).join('');
@@ -365,7 +371,7 @@ function renderBusy() {
       : `<i style="height:${Math.max(4, v / mx * 100)}%" title="${hourName(h)}: ${Math.round(v * 1000) / 10}%"></i>`).join('');
     return `<div class="row">${icon(c.band)}
       <div class="main"><div class="t1"><span class="freq">${mhz(c.freq)}</span> · ${esc(c.bandName)}</div>
-      <div class="t2">${n0(c.count)} transmissions · ${dur(c.onAir)} on air · last ${ago(c.last)}${c.regulars ? ` · ${c.regulars} regular transmitter${c.regulars > 1 ? 's' : ''}` : ''}</div></div>
+      <div class="t2">${c.digital ? 'Digital voice or data · ' : ''}${n0(c.count)} transmissions · ${dur(c.onAir)} on air · last ${ago(c.last)}${c.regulars ? ` · ${c.regulars} regular transmitter${c.regulars > 1 ? 's' : ''}` : ''}</div></div>
       <div class="spark" title="by hour of the day, midnight to midnight">${bars}</div>
       ${starBtn(c.freq)}
     </div>`;
@@ -541,9 +547,10 @@ function renderSettings() {
   $('#s-al-xmtr').checked = settings.alertNewTransmitter;
   $('#s-al-air').checked = settings.alertAircraft;
   $('#s-share').checked = settings.share;
-  $('#share-state').textContent = !settings.grid ? 'Set your grid square below first.'
+  $('#share-state').textContent = !settings.share ? 'Off. Nothing is sent.'
+    : !settings.grid ? 'On, waiting for your grid square (below). Nothing is sent until it is set.'
     : settings.shareStatus ? settings.shareStatus + (settings.shareLast ? ' · last sent ' + ago(settings.shareLast) : '')
-    : settings.share ? 'The first summary goes out within the hour.' : 'Off';
+    : settings.shareNext > Date.now() / 1000 ? 'On. The next summary goes out ' + until(settings.shareNext) + '.' : 'On. A summary goes out soon.';
   $('#data-dir').textContent = `The history is kept in ${settings.dataDir} on the station's computer and saved every minute.`;
 }
 
@@ -607,13 +614,16 @@ function showSetup() {
   $('#su-bands').innerHTML = settings.bands.map(b => `<label class="su-band">${icon(b.id)}<span><b>${esc(b.name)}</b><small>${esc(b.subtitle)}</small></span>
     <input type="checkbox" class="switch" value="${b.id}" ${b.enabled || (!settings.bands.some(x => x.enabled) && def.includes(b.id)) ? 'checked' : ''}></label>`).join('');
   $('#su-place').value = settings.place || '';
+  $('#su-grid').value = settings.grid || '';
+  $('#su-share').checked = settings.share;
   $('#su-rx').textContent = live && live.receiverName ? `Receiver found: ${live.receiverName}.` : 'No receiver is plugged in yet. Plug one in any time and listening starts by itself.';
   $('#setup').hidden = false;
 }
 $('#su-done').addEventListener('click', async () => {
   const scan = $$('#su-bands input:checked').map(x => x.value);
   if (!scan.length) return toast('Pick at least one');
-  const ok = await saveSettings({ scan, place: $('#su-place').value.trim(), record: +$('#su-record').value, setupDone: true }, true);
+  const ok = await saveSettings({ scan, place: $('#su-place').value.trim(), record: +$('#su-record').value,
+    grid: $('#su-grid').value.trim(), share: $('#su-share').checked, setupDone: true }, true);
   if (ok) { $('#setup').hidden = true; poll(); }
 });
 $('#save').addEventListener('click', async () => {
@@ -626,11 +636,14 @@ function maidenhead(lat, lon) {
   return String.fromCharCode(65 + Math.floor(lon / 20)) + String.fromCharCode(65 + Math.floor(lat / 10)) +
     Math.floor(lon % 20 / 2) + Math.floor(lat % 10);
 }
-$('#find-grid').addEventListener('click', () => {
+function findGrid(input, saved) {
   if (!navigator.geolocation) return toast('This browser can’t share a location. Look up your grid square online.');
-  navigator.geolocation.getCurrentPosition(p => { $('#s-grid').value = maidenhead(p.coords.latitude, p.coords.longitude); toast('Found it. Press Save to keep it.'); },
-    () => toast('Location isn’t available here (browsers only allow it on this computer or over https).'), { timeout: 8000 });
-});
+  /* only the 4-character square is kept from the position, which stays in the browser */
+  navigator.geolocation.getCurrentPosition(p => { $(input).value = maidenhead(p.coords.latitude, p.coords.longitude).slice(0, 4); toast(saved); },
+    () => toast('Location isn’t available here (browsers only allow it on this computer or over https). Type it instead.'), { timeout: 8000, maximumAge: 3600e3 });
+}
+$('#find-grid').addEventListener('click', () => findGrid('#s-grid', 'Found it. Press Save to keep it.'));
+$('#su-find').addEventListener('click', () => findGrid('#su-grid', 'Found it. Check it looks right.'));
 
 // ---- loop ----
 function render() {

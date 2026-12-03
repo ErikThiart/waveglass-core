@@ -564,6 +564,8 @@ void settings_save(void)
               s->alert_starred ? "true" : "false", s->alert_new_xmtr ? "true" : "false", s->alert_aircraft ? "true" : "false");
     sb_printf(&b, ",\n  \"share\": %s,\n  \"shareUrl\": ", s->share ? "true" : "false"); sb_jstr(&b, s->share_url);
     sb_puts(&b, ",\n  \"shareLast\": "); sb_jnum(&b, s->share_last);
+    sb_puts(&b, ",\n  \"shareNext\": "); sb_jnum(&b, s->share_next);
+    sb_printf(&b, ",\n  \"shareFails\": %d", s->share_fails);
     sb_puts(&b, ",\n  \"shareStatus\": "); sb_jstr(&b, s->share_status);
     sb_printf(&b, ",\n  \"setupDone\": %s", s->setup_done ? "true" : "false");
     sb_puts(&b, "\n}\n");
@@ -635,6 +637,9 @@ static void load_settings(void)
     s->transcribe = 1;
     s->alert_starred = 1;
     snprintf(s->share_url, sizeof s->share_url, "https://erikthiart.com/waveglass/atlas/contribute.php");
+    s->share = 1;                   /* on by default, shown in the first-run setup with an off switch;
+                                       nothing goes out until a grid square is set */
+    s->share_next = now_s() + 86400;  /* the first summary after a day of listening, not a few minutes */
 
     char p[1100]; path_in(p, sizeof p, "settings.json");
     char *txt = read_file(p, NULL);
@@ -672,6 +677,8 @@ static void load_settings(void)
         s->share = (int)json_num(j, "share", s->share);
         if ((v = json_str(j, "shareUrl"))) snprintf(s->share_url, sizeof s->share_url, "%s", v);
         s->share_last = json_num(j, "shareLast", 0);
+        s->share_next = json_num(j, "shareNext", 0);
+        s->share_fails = (int)json_num(j, "shareFails", 0);
         if ((v = json_str(j, "shareStatus"))) snprintf(s->share_status, sizeof s->share_status, "%s", v);
         /* an existing station has been set up already, whatever the file says */
         s->setup_done = (int)json_num(j, "setupDone", 1);
@@ -885,7 +892,9 @@ void export_summary(sbuf *b)
     free(xl);
     day_utc(now, day);
     sb_puts(b, "\n  ],\n  \"contributor\" : "); sb_jstr(b, S.set.contributor);
-    sb_printf(b, ",\n  \"generated\" : \"%s\",\n  \"grid\" : ", day); sb_jstr(b, S.set.grid);
+    /* only the 4-character square (about 100 x 200 km), even when a finer one is set */
+    char grid4[5]; snprintf(grid4, sizeof grid4, "%.4s", S.set.grid);
+    sb_printf(b, ",\n  \"generated\" : \"%s\",\n  \"grid\" : ", day); sb_jstr(b, grid4);
     char dfrom[11]; day_utc(from, dfrom);
     double scanned = 0;
     for (int i = 0; i < S.nbands; i++)

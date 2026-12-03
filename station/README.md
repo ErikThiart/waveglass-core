@@ -12,7 +12,7 @@ On Linux or Raspberry Pi OS (64-bit), as your normal user, with the receiver plu
 curl -fsSL https://erikthiart.com/waveglass/station/get.sh | sh
 ```
 
-It asks for your password once, to install the build tools and allow your user to use the receiver. It then builds the station, starts it, and prints the address to open on your phone, for example `http://192.168.1.20:8457/`. The first visit asks three things: a name for the station, which bands to listen to, and whether to record. No receiver yet? `-r sim` (under [Running it by hand](#running-it-by-hand)) runs the built-in simulator.
+It asks for your password once, to install the build tools and allow your user to use the receiver. It then builds the station, starts it, and prints the address to open on your phone, for example `http://192.168.1.20:8457/`. The first visit asks a name for the station, which bands to listen to, whether to record, roughly where it is (a grid square), and whether to add it to the Waveglass Atlas map. No receiver yet? `-r sim` (under [Running it by hand](#running-it-by-hand)) runs the built-in simulator.
 
 ## What it does
 
@@ -24,7 +24,7 @@ It asks for your password once, to install the build tools and allow your user t
 - **Tells transmitters apart** on a channel by their small frequency error and their strength, and labels them A, B, C. You can rename them.
 - **Reads FM station names** and song titles (RDS).
 - **Follows aircraft** on 1090 MHz (ADS-B) for one minute in every ten, and puts them on a map when they send positions.
-- **Shares a weekly summary** with the Waveglass Atlas map if you turn it on: busy hours per channel and your grid square, nothing else.
+- **Adds your station to the Waveglass Atlas map** with a weekly summary: busy hours per channel and your 4-character grid square, nothing else. On by default, explained in the first-run setup, and off with one switch.
 - **Exports** its history for the Waveglass Mac app, plus CSV tables.
 
 ## Receivers
@@ -70,7 +70,7 @@ That builds it, starts it, makes it start by itself whenever you log in, and add
 - On the computer: http://localhost:8457/
 - On a phone on the same Wi-Fi: http://the-computer's-address:8457/
 
-The first visit asks three things: a name for the station, which bands to listen to, and whether to record. To update after pulling new code, run `station/install.sh` again. To remove it, `station/install.sh --remove` (your history stays).
+The first visit asks a few things: a name for the station, which bands to listen to, whether to record, roughly where it is (a grid square; *Find mine* works when the page is opened on the station's own computer), and whether to add it to Waveglass Atlas. To update after pulling new code, run `station/install.sh` again. To remove it, `station/install.sh --remove` (your history stays).
 
 If you ran the earlier **Wavedesk Station**, the installer replaces it and the history moves over by itself.
 
@@ -101,7 +101,13 @@ Press *Send a test* to check. Alerts go out through the `curl` program. A starre
 
 ## Waveglass Atlas
 
-Settings → Waveglass Atlas → *Share a weekly summary* sends `waveglass.spectrum-summary/1` to erikthiart.com/waveglass/atlas once a week: busy seconds per band and per channel for each hour of the week, the channels' modes and call counts, transmitter counts, your 4-character grid square, your antenna description, and a random contributor id. No recordings, transcripts, names, or exact times. *See exactly what is sent* shows the file.
+Waveglass Atlas (erikthiart.com/waveglass/atlas) is a free community map of how busy the radio bands are, and an open research dataset. Sharing is **on by default**, and the first-run setup says so next to its off switch; Settings → Waveglass Atlas turns it off at any time.
+
+What goes out, once a week, as `waveglass.spectrum-summary/1`: busy seconds per band and per channel for each hour of the week, the channels' modes and call counts, transmitter counts, the **4-character** grid square (about 100 × 200 km, even if you typed a finer one), your antenna description, and a random station id. Never recordings, transcripts, names, exact times or your exact location. *See exactly what is sent* shows the file.
+
+- Nothing is sent until a grid square is set, and the first summary waits for a day of listening.
+- If the map server can't be reached, it tries again by itself: after 30 minutes, then 1, 2, 4 hours and so on, at most a day apart. The server keeps one summary per station per day, so a repeat never counts twice.
+- Once the simulator has run, that station sends nothing.
 
 ## Where things are kept
 
@@ -113,9 +119,9 @@ Settings → Waveglass Atlas → *Share a weekly summary* sends `waveglass.spect
 | `station.json` | The aircraft log and running totals. |
 | `settings.json` | Your choices from the Settings page. It holds the Telegram bot token, so it is readable only by you. |
 | `clips/`, `clips.json` | Recordings, by day, and their transcripts. |
-| `whisper/` | whisper.cpp and its model, if installed with `--with-transcripts`. |
+| `whisper/` | whisper.cpp, its speech model and the Silero voice detector, if installed with `--with-transcripts`. |
 
-The history is saved every minute and when the station stops.
+The history is saved every minute and when the station stops, each file written whole and then swapped in, so a power cut never leaves half a file. Recordings stop while the disk has less than 300 MB free. The service restarts by itself whenever it stops, and its log goes to the system journal, which keeps it to size.
 
 ## Exports
 

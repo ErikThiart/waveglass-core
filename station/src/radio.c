@@ -743,7 +743,8 @@ static void record_channel(double f, int mode, const char *band, float snr)
     float peak = -200;
     double last_on = now_s(), heard = 0;
     int capped = 0, hiss = 0, run = 0;
-    double lvl = 0, ratio = 0, es = 0;
+    double lvl = 0, ratio = 0, es = 0, e_frame = 0;
+    static float lv[3000]; int nlv = 0;           /* audio level of each frame with signal */
     while (running && !S.plan_changed) {
         if (!rx_read(iq, n, 1.0)) { if (!device_ok()) break; continue; }
         size_t na = msid_demod_process(d, iq, n, audio, 1200);
@@ -760,6 +761,7 @@ static void record_channel(double f, int mode, const char *band, float snr)
                 for (size_t i = 0; i < na; i++) e += (double)audio[i] * audio[i];
                 for (size_t i = 2; i < na; i++) { double x = audio[i] - 2 * audio[i - 1] + audio[i - 2]; hf += x * x; }
                 e /= na;
+                e_frame = e;
                 es = es > 0 ? 0.75 * es + 0.25 * e : e;          /* about 80 ms smoothing */
                 lvl = 10 * log10(es + 1e-12); ratio = hf / (e * na + 1e-15);
                 /* measured on the MSi2500 at 7.2 MS/s: hiss -16 to -11 dBFS, speech and quiet
@@ -771,6 +773,7 @@ static void record_channel(double f, int mode, const char *band, float snr)
         if (getenv("WG_DEBUG")) logmsg("rec p %.1f peak %.1f lvl %.1f ratio %.3f hiss %d on %d", p, peak, lvl, ratio, hiss, on);
         /* a call holds for a while; single frames between bursts of hiss don't count */
         run = on ? run + 1 : 0;
+        if (on && na && nlv < 3000) lv[nlv++] = (float)(10 * log10(e_frame + 1e-12));
         if (run >= 5) { last_on = t; heard += (run == 5 ? 5 : 1) * n / scan_rate; }
         size_t k = 0;
         for (size_t i = 0; i + 2 < na; i += 3) {       /* 48 -> 16 kHz */
@@ -789,9 +792,36 @@ static void record_channel(double f, int mode, const char *band, float snr)
     msid_demod_free(d);
     if (capped) cool(f, now_s() + 600);                  /* on all the time: don't keep stopping for it */
     cool(f, now_s() + 3);                                /* let the scanner move on first */
+    /* Speech rises and falls by syllable (the level of 60 ms blocks varies by several dB);
+       a digital voice or data signal (DMR, dPMR, NXDN, telemetry) or a bare carrier
+       demodulates to a steady level. Measured: speech 7 dB, a DMR-like burst 0.25 dB. */
+    int steady = 0;
+    if (mode == M_NFM && nlv >= 15) {
+        double m = 0, v = 0; int nb = 0;
+        float bl[1000];
+        for (int i = 0; i + 3 <= nlv && nb < 1000; i += 3) bl[nb++] = (lv[i] + lv[i + 1] + lv[i + 2]) / 3;
+        for (int i = 0; i < nb; i++) m += bl[i];
+        m /= nb;
+        for (int i = 0; i < nb; i++) v += (bl[i] - m) * (bl[i] - m);
+        steady = sqrt(v / nb) < 1.5;
+        if (getenv("WG_DEBUG") || getenv("WG_KEEP_ALL")) logmsg("rec %s: %d blocks, level sd %.2f dB", name, nb, sqrt(v / nb));
+    }
+    if (getenv("WG_KEEP_ALL")) {                 /* research: keep every recording, label it in the log */
+        logmsg("corpus %s steady %d heard %.1f capped %d", name, steady, heard, capped);
+        if (steady) cool(f, now_s() + 1800);
+        if (heard < 0.8) cool(f, now_s() + 90);
+        steady = 0;
+        if (heard < 0.8) heard = 0.8;
+    }
     pthread_mutex_lock(&S.lock);
     S.rec_freq = 0;
-    if (heard >= 0.8) {
+    if (steady) {
+        channel_t *c = channel_find(f);
+        if (c) c->digital_at = now_s();
+        logmsg("%.4f MHz sounds like data or digital voice (a steady level, no speech); not recording it", f / 1e6);
+        unlink(path);
+        cool(f, now_s() + 1800);
+    } else if (heard >= 0.8) {
         clips_add(name, t0, frames / 16000.0, f, band, mode, snr);
         logbook_extend(f, t0, end);
     } else {
@@ -816,6 +846,7 @@ static double pick_recording(int *mode, char band[12], float *snr)
         if (cooling(s->freq, now)) continue;
         channel_t *c = channel_find(s->freq);
         if (S.set.record == 1 && !(c && c->alert)) continue;
+        if (c && c->digital_at > now - 6 * 3600) continue;              /* digital: nothing to hear */
         if (s->snr > bs) { bs = s->snr; best = s->freq; *mode = s->mode; snprintf(band, 12, "%s", s->band); *snr = s->snr; }
     }
     pthread_mutex_unlock(&S.lock);
@@ -867,6 +898,7 @@ static int open_receiver(void)
     nhops = 0;
     pthread_mutex_lock(&S.lock);
     S.receiver_present = 1;
+    if (rxb == &RX_SIM) S.simulated = 1;
     snprintf(S.rx_label, sizeof S.rx_label, "%s", rxb->label);
     snprintf(S.rx_hardware, sizeof S.rx_hardware, "%s", rxb->hardware);
     S.scan_rate = scan_rate;

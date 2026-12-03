@@ -70,6 +70,12 @@ if [ -n "$TRANSCRIPTS" ]; then
              "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-$TRANSCRIPTS.bin"
         mv "$W/ggml-$TRANSCRIPTS.bin.part" "$W/ggml-$TRANSCRIPTS.bin"
     fi
+    if [ ! -f "$W/ggml-silero-v6.2.0.bin" ]; then
+        echo "Downloading the voice detector (Silero VAD, 1 MB)..."
+        curl -fsL -o "$W/ggml-silero-v6.2.0.bin.part" \
+             "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin"
+        mv "$W/ggml-silero-v6.2.0.bin.part" "$W/ggml-silero-v6.2.0.bin"
+    fi
     echo "Transcripts are ready."
 fi
 
@@ -77,12 +83,16 @@ cat > "$UNIT" <<UNIT
 [Unit]
 Description=$NAME radio logger
 After=network-online.target
+# keep restarting however often it stops (an unplugged receiver, a crash)
+StartLimitIntervalSec=0
 
 [Service]
 ExecStart=$BIN -p $PORT
 Restart=always
 RestartSec=5
+TimeoutStopSec=20
 Nice=5
+# its log goes to the journal, which rotates it (journalctl --user -u $ID)
 
 [Install]
 WantedBy=default.target
