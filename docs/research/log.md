@@ -602,7 +602,22 @@ Cutting the audio to the detector's pieces drops the quieter numbers. Used as a 
 
 **Limits.**
 - One speaker, one handheld, one phrase, mixed in rather than received through noise. The mix is a stand-in for a weak signal, not the same thing.
-- The 11 carriers and 6 steady channels are judged by level statistics and by whisper. Erik is checking them by ear (`check.html` in the corpus folder on the laptop).
+- The 17 recordings that were not hiss alone were labelled without listening (below). A check by ear is still to do.
 - CPU was measured on the laptop only. There is no Raspberry Pi here; a Pi 4 is expected to be several times slower, which is why the README suggests tiny.en there.
+
+**Labelling the 17 recordings without listening.** Nobody could listen to them, so each of the 11 that passed the squelch and the 6 steady ones was judged three ways, against the test count mixed into hiss at 0 dB as a reference that does contain speech:
+
+1. *Spectrogram.* 512-point FFT, 10 ms hop, 0–8 kHz, of the whole recording and of 9 s from its middle. In the reference, each spoken number is a block of energy about 0.2–0.4 s long with formant bands under 3 kHz, standing out of the hiss.
+2. *whisper small.en* (three times the size of the station's base.en) with no voice detector and no prompt, so it has every chance to find words and nothing to repeat. It wrote out the reference count at 0 dB and at +5 dB, and nothing for any of the 17.
+3. *Level statistics.* The voice-band (300–3,400 Hz) level of 10 ms frames: its spread, and the share of its fluctuation at syllable rate (2–8 Hz).
+
+| Recordings | What the spectrogram shows | Label |
+|---|---|---|
+| 10 of the 11 that passed the squelch (139–443 MHz) | Broadband clicks, 5–20 a second, from the bottom to the top of the band, with no formant structure. That is FM noise from a carrier at the edge of the receiver's threshold, not modulation. | Idle carrier, no speech |
+| 443.1000 MHz, 02:09:52 | Even hiss sloping down with frequency, nothing else | Hiss, no speech |
+| 141.9875 MHz (steady) | Hiss broken every 2 s by a 0.15 s silence carrying tones under 1.5 kHz | Data or telemetry |
+| The other 5 steady ones | Even hiss with faint steady tones, no blocks | Carrier or data, no speech |
+
+So all 17 are labelled *no speech*. That makes the squelch's false alarms 11 in 78 (the idle carriers), and the transcriber's 0 in 17 of these. The level statistics did not separate anything on their own: the share at syllable rate was 0.18–0.79 for the clicks, 0.40 for the reference at 0 dB and 0.36 for plain hiss, because the clicks come at much the same rate as syllables. The spectrograms and the larger model are what the labels rest on.
 
 Reproduce: `WG_KEEP_ALL=1 waveglass-station` collects a corpus, and `waveglass-station -T file.wav` prints the chain's result as JSON. The switches are `WG_NO_VAD`, `WG_VAD_MODE=filter`, `WG_VAD_THRESHOLD`, `WG_VAD_PAD`, `WG_NO_PROMPT`, `WG_NO_BANDLIMIT`, `WG_NO_AGC`, `WG_RNNOISE` and `WG_WHISPER_MODEL`.
