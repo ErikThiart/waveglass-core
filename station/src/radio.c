@@ -796,6 +796,7 @@ static void record_channel(double f, int mode, const char *band, float snr)
        a digital voice or data signal (DMR, dPMR, NXDN, telemetry) or a bare carrier
        demodulates to a steady level. Measured: speech 7 dB, a DMR-like burst 0.25 dB. */
     int steady = 0;
+    double level_sd = 99;
     if (mode == M_NFM && nlv >= 15) {
         double m = 0, v = 0; int nb = 0;
         float bl[1000];
@@ -803,7 +804,8 @@ static void record_channel(double f, int mode, const char *band, float snr)
         for (int i = 0; i < nb; i++) m += bl[i];
         m /= nb;
         for (int i = 0; i < nb; i++) v += (bl[i] - m) * (bl[i] - m);
-        steady = sqrt(v / nb) < 1.5;
+        level_sd = sqrt(v / nb);
+        steady = level_sd < 1.5;
         if (getenv("WG_DEBUG") || getenv("WG_KEEP_ALL")) logmsg("rec %s: %d blocks, level sd %.2f dB", name, nb, sqrt(v / nb));
     }
     if (getenv("WG_KEEP_ALL")) {                 /* research: keep every recording, label it in the log */
@@ -824,6 +826,10 @@ static void record_channel(double f, int mode, const char *band, float snr)
     } else if (heard >= 0.8) {
         clips_add(name, t0, frames / 16000.0, f, band, mode, snr);
         logbook_extend(f, t0, end);
+        /* a full minute with little change in level is most likely an idle carrier (11 of
+           30 minutes on the first night's corpus): keep the recording for the transcriber
+           to judge, but don't spend the receiver on it again for half an hour */
+        if (capped && level_sd < 4) cool(f, now_s() + 1800);
     } else {
         unlink(path);
         cool(f, now_s() + 90);       /* only hiss: a data channel, or the call had ended */

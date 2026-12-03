@@ -244,7 +244,7 @@ static void find_whisper(void)
 /* A hint for whisper: the words two-way radio is full of (WG_NO_PROMPT=1 leaves it out) */
 static const char *PROMPT = "Two-way radio traffic. Copy, over. Roger. Standby. Go ahead. Affirmative. Negative. Say again. Out.";
 
-static char *transcribe(const char *wav)
+static char *transcribe(const char *wav, int vad)
 {
     char out[1400], txt[1500];
     snprintf(out, sizeof out, "%s/whisper-out-%d", S.dir, (int)getpid());
@@ -263,7 +263,12 @@ static char *transcribe(const char *wav)
         int a = 0;
         argv[a++] = found_bin; argv[a++] = "-m"; argv[a++] = found_model; argv[a++] = "-f"; argv[a++] = wav;
         argv[a++] = "-t"; argv[a++] = threads; argv[a++] = "-l"; argv[a++] = "auto"; argv[a++] = "-nt"; argv[a++] = "-np";
-        if (found_vad[0] && !getenv("WG_NO_VAD")) { argv[a++] = "--vad"; argv[a++] = "-vm"; argv[a++] = found_vad; }
+        if (vad && found_vad[0]) {
+            argv[a++] = "--vad"; argv[a++] = "-vm"; argv[a++] = found_vad;
+            /* experiments: WG_VAD_THRESHOLD (0.5), WG_VAD_PAD (ms, 30) */
+            if (getenv("WG_VAD_THRESHOLD")) { argv[a++] = "-vt"; argv[a++] = getenv("WG_VAD_THRESHOLD"); }
+            if (getenv("WG_VAD_PAD")) { argv[a++] = "-vp"; argv[a++] = getenv("WG_VAD_PAD"); }
+        }
         if (!getenv("WG_NO_PROMPT")) { argv[a++] = "--prompt"; argv[a++] = PROMPT; }
         argv[a++] = "-otxt"; argv[a++] = "-of"; argv[a++] = out; argv[a] = NULL;
         execv(found_bin, (char *const *)argv);
@@ -303,7 +308,15 @@ char *clips_transcribe_file(const char *wav, voice_stats_t *st, double *seconds)
     snprintf(clean, sizeof clean, "%s/whisper-in-%d-%lx.wav", S.dir, (int)getpid(), (unsigned long)pthread_self());
     double t0 = now_s();
     const char *use = voice_prepare(wav, clean, st) == 0 ? clean : wav;
-    char *text = transcribe(use);
+    /* The voice detector (Silero) decides whether there is speech at all: on hiss alone
+       whisper invents words ("Get out.") and the detector stops that. Whisper then hears
+       the whole recording, because given only the detector's pieces it lost words in
+       noisy speech (research log, 2026-12-03: word error 0.30 against 0.02 at +5 dB).
+       WG_VAD_MODE=filter gives whisper only the pieces; WG_NO_VAD turns the detector off. */
+    const char *mode = getenv("WG_VAD_MODE") ? getenv("WG_VAD_MODE") : "gate";
+    int vad = found_vad[0] && !getenv("WG_NO_VAD");
+    char *text = transcribe(use, vad);
+    if (text && *text && vad && !strcmp(mode, "gate")) { free(text); text = transcribe(use, 0); }
     if (use == clean) unlink(clean);
     if (seconds) *seconds = now_s() - t0;
     return text;

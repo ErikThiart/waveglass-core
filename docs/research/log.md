@@ -548,3 +548,61 @@ ADS-B at 2.4 MS/s works by resampling the |IQ| envelope to 6 MS/s for the decode
 - that the exports are valid. The Atlas summary passes a copy of the Atlas server's validation rules.
 
 CI runs it on x86_64 and on 64-bit ARM, which stands in for a Raspberry Pi 4/5.
+
+## 2026-12-03 (night): cleaning up recordings for the transcriber
+
+The first real recording from the laptop was a minute of hiss with a data burst in it. This entry describes the chain that now sits between the receiver and the transcript, and how each stage was measured.
+
+**Chain.** Squelch on the demodulated audio → steady-level test → voice-band filter and level → Silero voice detector → whisper.cpp (base.en) with a radio-vocabulary prompt → recordings with no words are deleted.
+
+- **Squelch.** Channel power alone could not end a call: on the MSi2500 an FM channel's power barely changes when the carrier drops, but the demodulated audio turns to loud hiss. Measured: hiss −16 to −11 dBFS, speech and quiet carriers −19 dBFS and below. A 20 ms frame counts as hiss when its smoothed level is above −17 dBFS. A call starts after 5 frames of signal in a row (100 ms) and ends after 2 s of hiss. A channel that gave only hiss is left alone for 90 s.
+- **Steady-level test.** Speech rises and falls with the syllables; data, digital voice (DMR, dPMR, NXDN) and idle carriers demodulate to a steady level. The test is the standard deviation of the level of 60 ms blocks: speech measured 7 dB, a data burst 0.25 dB. Under 1.5 dB the channel is labelled "Digital voice or data" in the dashboard, the recording is deleted, and the channel is not recorded again for 30 minutes (not for 6 hours once labelled).
+- **Voice band and level.** A 250 Hz–3.4 kHz band-pass (two 4th-order Butterworth sections) removes CTCSS tones and hiss above the voice band. The loud part of the recording (90th percentile of 20 ms frames) is brought to −20 dBFS, at most +30 dB, with peaks held below full scale. A soft-clipping version garbled words and was dropped.
+- **RNNoise** (xiph, a recurrent noise suppressor, 48 kHz). Tried on the counting clip from the licensed test transmitter (446.108 MHz) in every arrangement: before and after levelling, with and without the band-pass. Every time it removed words: "One, two, three." instead of the count to ten. It was trained on wideband microphone speech, not on narrowband FM. It stays in the code behind `WG_RNNOISE=1` and is off.
+- **Silero voice detector** (v6.2.0, built into whisper.cpp). Its job turned out to be deciding *whether* there is speech, not cutting the recording up (below).
+- **Prompt.** Whisper is given "Two-way radio traffic. Copy, over. Roger. Standby. Go ahead. Affirmative. Negative. Say again. Out." as context. With it, the count comes out as words ("One, two") rather than digits.
+
+**Corpus.** From 01:46 to 02:16 SAST the MSi2500 recorded every voice-channel call it heard on air, marine, PMR446, VHF and UHF business and both ham bands, with the squelch's decisions logged but nothing deleted (`WG_KEEP_ALL=1`): 83 recordings, 1,315 s of audio, 78 of them with the decisions logged.
+
+| Squelch decision (78 recordings) | Count |
+|---|---|
+| Hiss only (under 1 s of signal): dropped at once | 61 |
+| Steady level: labelled digital voice or data | 6 (level SD 0.49–1.39 dB) |
+| Passed to the transcriber | 11 |
+
+All 11 that passed ran the full minute with a level SD of 1.8–3.7 dB, which sounds like idle carriers. They held the receiver for 11 of the 30 minutes. A recording that runs the full minute with a level SD under 4 dB now keeps the receiver off that channel for 30 minutes; the recording is still kept for the transcriber to judge.
+
+At 2 a.m. nobody was talking, so the corpus measures false alarms, not missed speech. Every recording went through six variants of the pipeline (`-T`, laptop i7-6700HQ, 4 threads):
+
+| Variant | Recordings with text (false alarms) | CPU time for 1,315 s of audio |
+|---|---|---|
+| Full chain (voice detector on) | **0 / 83** | 56 s |
+| Voice detector off | 14 / 83 ("Get out. Get out.", "Ooh. Ooh.") | 991 s |
+| RNNoise on | 3 / 83 ("Affirmative.", "Go ahead.") | 250 s |
+| No prompt | 0 / 83 | 74 s |
+| No band-pass or levelling | 0 / 83 | 75 s |
+| tiny.en model | 0 / 83 | 69 s |
+
+Without the voice detector whisper invents a short phrase in one recording out of six, and spends 18 times the CPU doing it. RNNoise invents fewer, but plausible radio phrases, which are worse than obvious nonsense. Most of the invented phrases ("Out", "Affirmative", "Go ahead", "Roger") come from the prompt: on hiss, whisper repeats its context. With the detector in front, that never reaches whisper.
+
+**Missed speech.** To measure the other side, the counting clip from the test transmitter (8 s, the squelch tail cut off) was mixed into five real hiss-only recordings from the corpus at four speech-to-noise ratios: 20 test recordings, scored by word error rate against "one two … ten".
+
+| Variant | +10 dB | +5 dB | 0 dB | −5 dB |
+|---|---|---|---|---|
+| Voice detector off | 0.00 | 0.02 | 0.30 | 0.70 |
+| Voice detector cuts the audio (whisper hears only its pieces) | 0.20 | 0.30 | 0.86 | 1.00 |
+| Same, threshold 0.35 and 300 ms padding | 0.02 | 0.02 | 0.74 | 0.90 |
+| Same, threshold 0.25 and 500 ms padding | 0.00 | 0.02 | 0.50 | 0.86 |
+| **Voice detector as a gate** (whisper hears the whole recording if it found speech) | **0.00** | **0.02** | **0.30** | 0.94 |
+| RNNoise on | 0.76 | 0.78 | 0.90 | 1.00 |
+| tiny.en | 0.18 | 0.48 | 0.92 | 0.98 |
+| No band-pass or levelling | 0.18 | 0.56 | 0.96 | 1.00 |
+
+Cutting the audio to the detector's pieces drops the quieter numbers. Used as a gate, the detector keeps the accuracy of no detector at 0 dB and above and still found no speech in any of the 83 night recordings with all four settings. The gate is now the default. It costs a second whisper pass on recordings that have speech only: 22 CPU-s for the 9 s clip against 11 s, at the lowest priority. At −5 dB the gate rejects 4 of 5 recordings; at that level whisper gets only the first few words even with no detector. The band-pass and levelling matter in noise (word error 0.02 against 0.56 at +5 dB). base.en is worth its size over tiny.en.
+
+**Limits.**
+- One speaker, one handheld, one phrase, mixed in rather than received through noise. The mix is a stand-in for a weak signal, not the same thing.
+- The 11 carriers and 6 steady channels are judged by level statistics and by whisper. Erik is checking them by ear (`check.html` in the corpus folder on the laptop).
+- CPU was measured on the laptop only. There is no Raspberry Pi here; a Pi 4 is expected to be several times slower, which is why the README suggests tiny.en there.
+
+Reproduce: `WG_KEEP_ALL=1 waveglass-station` collects a corpus, and `waveglass-station -T file.wav` prints the chain's result as JSON. The switches are `WG_NO_VAD`, `WG_VAD_MODE=filter`, `WG_VAD_THRESHOLD`, `WG_VAD_PAD`, `WG_NO_PROMPT`, `WG_NO_BANDLIMIT`, `WG_NO_AGC`, `WG_RNNOISE` and `WG_WHISPER_MODEL`.
