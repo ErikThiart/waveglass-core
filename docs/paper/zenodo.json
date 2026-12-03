@@ -33,5 +33,17 @@
   "access_right": "open",
   "language": "eng",
   "version": "1.0",
-  "publication_date": "2026-12-03"
+  "publication_date": "2026-12-03",
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/ErikThiart/waveglass-core",
+      "relation": "isSupplementTo",
+      "resource_type": "software"
+    },
+    {
+      "identifier": "https://github.com/ErikThiart/waveglass-station",
+      "relation": "isSupplementTo",
+      "resource_type": "software"
+    }
+  ]
 }
