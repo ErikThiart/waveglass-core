@@ -362,6 +362,7 @@ static void api_settings(sbuf *b)
     sb_printf(b, ",\"aircraftMinutes\":%d,\"fmNames\":%s,\"ppm\":", s->aircraft_minutes, s->fm_names ? "true" : "false");
     sb_jnum(b, s->ppm);
     sb_puts(b, ",\"grid\":"); sb_jstr(b, s->grid);
+    sb_printf(b, ",\"gridPrecise\":%s", s->grid_precise ? "true" : "false");
     sb_puts(b, ",\"antenna\":"); sb_jstr(b, s->antenna);
     sb_puts(b, ",\"place\":"); sb_jstr(b, s->place);
     sb_puts(b, ",\"contributor\":"); sb_jstr(b, s->contributor);
@@ -397,9 +398,10 @@ static int valid_grid(const char *g)
 {
     size_t n = strlen(g);
     if (n == 0) return 1;
-    if (n != 4 && n != 6) return 0;
+    if (n != 4 && n != 6 && n != 8) return 0;
     if (g[0] < 'A' || g[0] > 'R' || g[1] < 'A' || g[1] > 'R' || g[2] < '0' || g[2] > '9' || g[3] < '0' || g[3] > '9') return 0;
-    if (n == 6 && (g[4] < 'a' || g[4] > 'x' || g[5] < 'a' || g[5] > 'x')) return 0;
+    if (n >= 6 && (g[4] < 'a' || g[4] > 'x' || g[5] < 'a' || g[5] > 'x')) return 0;
+    if (n == 8 && (g[6] < '0' || g[6] > '9' || g[7] < '0' || g[7] > '9')) return 0;
     return 1;
 }
 
@@ -424,12 +426,12 @@ static const char *post_settings(const char *body)
     s.ppm = fmax(-200, fmin(200, json_num(j, "ppm", s.ppm)));
     const char *v;
     if ((v = json_str(j, "grid"))) {
-        char g[8] = "";
+        char g[12] = "";
         size_t n = strlen(v);
-        if (n == 4 || n == 6) {
-            for (size_t i = 0; i < n; i++) g[i] = (char)(i < 2 ? (v[i] & ~0x20) : i >= 4 ? (v[i] | 0x20) : v[i]);
+        if (n == 4 || n == 6 || n == 8) {
+            for (size_t i = 0; i < n; i++) g[i] = (char)(i < 2 ? (v[i] & ~0x20) : i == 4 || i == 5 ? (v[i] | 0x20) : v[i]);
             g[n] = 0;
-        } else if (n) err = "A grid square has 4 or 6 characters, like KF15 or KF15ck.";
+        } else if (n) err = "A grid square has 6 or 8 characters, like JF96fc or JF96fc42.";
         if (!err && !valid_grid(g)) err = "That doesn't look like a grid square (example: KF15).";
         if (!err) snprintf(s.grid, sizeof s.grid, "%s", g);
     }
@@ -456,6 +458,7 @@ static const char *post_settings(const char *body)
     s.alert_new_xmtr = json_num(j, "alertNewTransmitter", s.alert_new_xmtr) != 0;
     s.alert_aircraft = json_num(j, "alertAircraft", s.alert_aircraft) != 0;
     s.share = json_num(j, "share", s.share) != 0;
+    s.grid_precise = json_num(j, "gridPrecise", s.grid_precise) != 0;
     s.setup_done = json_num(j, "setupDone", s.setup_done) != 0;
     if (!err) {
         int replan = s.nscan != S.set.nscan || memcmp(s.scan, S.set.scan, sizeof s.scan) || s.gain != S.set.gain || s.ppm != S.set.ppm

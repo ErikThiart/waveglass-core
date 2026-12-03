@@ -179,7 +179,8 @@ typedef struct {
     int    aircraft_minutes;    /* per 10 minutes: 0 = off */
     int    fm_names;            /* read FM station names */
     double ppm;
-    char   grid[8];             /* Maidenhead, for the Atlas summary */
+    char   grid[12];            /* Maidenhead, 4 to 8 characters, as set (stays on the station) */
+    int    grid_precise;        /* share 8 characters (under 1 km) instead of 6 (about 5 km) */
     char   antenna[64];
     char   contributor[40];     /* random UUID */
     char   place[64];           /* the receiver's nickname */
@@ -276,6 +277,7 @@ void   export_summary(sbuf *b);
 void   day_utc(double t, char out[11]);
 int    clock_synced(void);
 int    is_raspberry_pi(void);
+void   atlas_grid(char out[12]);
 int    atlas_queued(void);
 void   export_csv(sbuf *b);
 void   export_transmissions_csv(sbuf *b);

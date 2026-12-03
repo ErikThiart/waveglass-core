@@ -549,6 +549,7 @@ void settings_save(void)
     sb_printf(&b, ",\n  \"aircraftMinutes\": %d,\n  \"fmNames\": %s,\n  \"ppm\": ", s->aircraft_minutes, s->fm_names ? "true" : "false");
     sb_jnum(&b, s->ppm);
     sb_puts(&b, ",\n  \"grid\": "); sb_jstr(&b, s->grid);
+    sb_printf(&b, ",\n  \"gridPrecise\": %s", s->grid_precise ? "true" : "false");
     sb_puts(&b, ",\n  \"antenna\": "); sb_jstr(&b, s->antenna);
     sb_puts(&b, ",\n  \"place\": "); sb_jstr(&b, s->place);
     sb_puts(&b, ",\n  \"contributor\": "); sb_jstr(&b, s->contributor);
@@ -662,6 +663,7 @@ static void load_settings(void)
         s->ppm = json_num(j, "ppm", 0);
         const char *v;
         if ((v = json_str(j, "grid"))) snprintf(s->grid, sizeof s->grid, "%s", v);
+        s->grid_precise = (int)json_num(j, "gridPrecise", 0);
         if ((v = json_str(j, "antenna"))) snprintf(s->antenna, sizeof s->antenna, "%s", v);
         if ((v = json_str(j, "place"))) snprintf(s->place, sizeof s->place, "%s", v);
         if ((v = json_str(j, "contributor"))) snprintf(s->contributor, sizeof s->contributor, "%s", v);
@@ -849,6 +851,14 @@ static int cmp_band(const void *a, const void *b)
 /* Channels heard fewer times than this are left out (the Mac app's rule). */
 #define MIN_TRANSMISSIONS 3
 
+/* The grid square as shared with Atlas: 6 characters (a subsquare, about 5 km) unless the
+   station chose 8 (under 1 km). The full square stays in the settings. */
+void atlas_grid(char out[12])
+{
+    size_t keep = S.set.grid_precise ? 8 : 6;
+    snprintf(out, 12, "%.*s", (int)keep, S.set.grid);
+}
+
 void export_summary(sbuf *b)
 {
     double now = now_s();
@@ -902,9 +912,8 @@ void export_summary(sbuf *b)
        battery): say so, so the map can leave its hours out */
     sb_printf(b, "\n  ],\n  \"clock\" : {\"synced\":%s,\"unsyncedHours\":%.0f},\n  \"contributor\" : ",
               clock_synced() ? "true" : "false", S.set.clock_unsynced / 3600); sb_jstr(b, S.set.contributor);
-    /* only the 4-character square (about 100 x 200 km), even when a finer one is set */
-    char grid4[5]; snprintf(grid4, sizeof grid4, "%.4s", S.set.grid);
-    sb_printf(b, ",\n  \"generated\" : \"%s\",\n  \"grid\" : ", day); sb_jstr(b, grid4);
+    char grid[12]; atlas_grid(grid);
+    sb_printf(b, ",\n  \"generated\" : \"%s\",\n  \"grid\" : ", day); sb_jstr(b, grid);
     char dfrom[11]; day_utc(from, dfrom);
     double scanned = 0;
     for (int i = 0; i < S.nbands; i++)
@@ -929,6 +938,7 @@ void export_csv(sbuf *b)
     double now = now_s();
     int shift = tz_shift_hours(now);
     int obs[WEEK_HOURS], on[WEEK_HOURS];
+    char grid[12]; atlas_grid(grid);
     sb_puts(b, "contributor,grid,band,frequency_hz,mode,utc_hour_of_week,observed_s,on_air_s\n");
     channel_t **cl = malloc(sizeof *cl * (size_t)(S.nch + 1));
     int nc = 0;
@@ -943,7 +953,7 @@ void export_csv(sbuf *b)
         utc_hours(c->onair, shift, on);
         for (int h = 0; h < WEEK_HOURS; h++)
             if (obs[h] > 0)
-                sb_printf(b, "%s,%s,%s,%.0f,%s,%d,%d,%d\n", S.set.contributor, S.set.grid, c->band, round(c->freq),
+                sb_printf(b, "%s,%s,%s,%.0f,%s,%d,%d,%d\n", S.set.contributor, grid, c->band, round(c->freq),
                           mode_name(c->mode), h, obs[h], on[h]);
     }
     free(cl);

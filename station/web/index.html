@@ -182,7 +182,7 @@
       </div>
       <div class="card">
         <div class="card-head"><h2>Waveglass Atlas</h2></div>
-        <p class="hint" style="margin-top:0">Atlas is a free community map of how busy the radio bands are, and an open research dataset. It is on unless you turn it off: once a week the station sends a small summary of which channels were busy at which hours, with your 4-character grid square and a random station id. Never recordings, transcripts, names, exact times or your exact location.</p>
+        <p class="hint" style="margin-top:0">Atlas is a free community map of how busy the radio bands are, and an open research dataset. It is on unless you turn it off: once a week the station sends a small summary of which channels were busy at which hours, with its grid square (to about 5 km, or about 1 km if you choose below) and a random station id. Never recordings, transcripts, names, exact times or your exact position.</p>
         <label class="row-set"><span><b>Share a weekly summary</b><br><small id="share-state"></small></span><input type="checkbox" id="s-share" class="switch"></label>
         <div class="actions"><button class="btn ghost" id="share-now" type="button">Send now</button><a class="link" href="/export/spectrum-summary.json" target="_blank">See exactly what is sent</a></div>
       </div>
@@ -228,9 +228,10 @@
           <input type="text" id="s-antenna" maxlength="60" placeholder="telescopic, indoors">
         </label>
         <label class="row-set col">
-          <span><b>Grid square</b> <small>a rough area (about 100 × 200 km), needed only for the Atlas map</small></span>
-          <span class="inline"><input type="text" id="s-grid" maxlength="6" placeholder="KF15"><button class="btn ghost" id="find-grid" type="button">Find mine</button></span>
+          <span><b>Grid square</b> <small>where the station is, for the Atlas map: 6 characters is about 5 km, 8 about 1 km</small></span>
+          <span class="inline"><input type="text" id="s-grid" maxlength="8" placeholder="JF96fc"><button class="btn ghost" id="find-grid" type="button">Find mine</button></span>
         </label>
+        <label class="row-set"><span><b>Share it to about 1 km</b><br><small>Off: Atlas gets your area to about 5 km. On: to about 1 km (an 8-character square), enough to pick out a street or a building. Turn it on only if that's fine, for example for a station on a hill, at a club or at work.</small></span><input type="checkbox" id="s-precise" class="switch"></label>
         <div class="actions"><button class="btn" id="save">Save</button><span id="save-msg" class="hint"></span></div>
       </div>
     </div>
@@ -286,12 +287,12 @@
     </div>
     <div class="setup-step">
       <b>4. Roughly where is it?</b>
-      <span class="inline"><input type="text" id="su-grid" maxlength="6" placeholder="KF15"><button class="btn ghost" id="su-find" type="button">Find mine</button></span>
-      <small>A grid square: an area about 100 by 200 km. Your exact location never leaves this computer.</small>
+      <span class="inline"><input type="text" id="su-grid" maxlength="8" placeholder="JF96fc"><button class="btn ghost" id="su-find" type="button">Find mine</button></span>
+      <small>A grid square: Atlas gets your area to about 5 km, never your exact position. Settings can make it about 1 km if you want.</small>
     </div>
     <div class="setup-step share-step">
       <label class="row-set"><span><b>5. Add your station to Waveglass Atlas</b></span><input type="checkbox" id="su-share" class="switch" checked></label>
-      <small>Atlas is a free community map of how busy the radio bands are, and an open research dataset. Once a week the station sends a small summary: which channels were busy at which hours, and your grid square. Never recordings, transcripts, names, exact times or your exact location. Turn it off here or any time in Settings.</small>
+      <small>Atlas is a free community map of how busy the radio bands are, and an open research dataset. Once a week the station sends a small summary: which channels were busy at which hours, and your area to about 5 km. Never recordings, transcripts, names, exact times or your exact position. Turn it off here or any time in Settings.</small>
     </div>
     <div class="actions"><button class="btn" id="su-done">Start listening</button></div>
   </div>

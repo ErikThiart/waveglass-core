@@ -24,7 +24,7 @@ It asks for your password once, to install the build tools and allow your user t
 - **Tells transmitters apart** on a channel by their small frequency error and their strength, and labels them A, B, C. You can rename them.
 - **Reads FM station names** and song titles (RDS).
 - **Follows aircraft** on 1090 MHz (ADS-B) for one minute in every ten, and puts them on a map when they send positions.
-- **Adds your station to the Waveglass Atlas map** with a weekly summary: busy hours per channel and your 4-character grid square, nothing else. On by default, explained in the first-run setup, and off with one switch.
+- **Adds your station to the Waveglass Atlas map** with a weekly summary: busy hours per channel and where it is to about 5 km (a 6-character grid square), nothing else. On by default, explained in the first-run setup, and off with one switch.
 - **Exports** its history for the Waveglass Mac app, plus CSV tables.
 
 ## Receivers
@@ -103,7 +103,7 @@ Press *Send a test* to check. Alerts go out through the `curl` program. A starre
 
 Waveglass Atlas (erikthiart.com/waveglass/atlas) is a free community map of how busy the radio bands are, and an open research dataset. Sharing is **on by default**, and the first-run setup says so next to its off switch; Settings → Waveglass Atlas turns it off at any time.
 
-What goes out, once a week, as `waveglass.spectrum-summary/1`: busy seconds per band and per channel for each hour of the week, the channels' modes and call counts, transmitter counts, the **4-character** grid square (about 100 × 200 km, even if you typed a finer one), your antenna description, and a random station id. Never recordings, transcripts, names, exact times or your exact location. *See exactly what is sent* shows the file.
+What goes out, once a week, as `waveglass.spectrum-summary/1`: busy seconds per band and per channel for each hour of the week, the channels' modes and call counts, transmitter counts, the grid square to **6 characters** (a subsquare, about 5 km; 8 characters, under 1 km, only if you turn on *Share it to about 1 km*), your antenna description, and a random station id. Never recordings, transcripts, names, exact times or your exact position. *Find mine* asks the browser for the position, turns it into an 8-character square in the browser, and keeps only that. *See exactly what is sent* shows the file.
 
 - Nothing is sent until a grid square is set, and the first summary waits for a day of listening.
 - With no internet, summaries wait in an outbox and go out by themselves later (see [Off the grid](#off-the-grid-solar-no-internet)).

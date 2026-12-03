@@ -530,6 +530,7 @@ function renderSettings() {
   $('#s-place').value = settings.place;
   $('#s-antenna').value = settings.antenna;
   $('#s-grid').value = settings.grid;
+  $('#s-precise').checked = settings.gridPrecise;
   $('#s-rx').innerHTML = `<option value="auto">Automatic</option>` + settings.receivers.map(r =>
     `<option value="${r.id}">${esc(r.label)}${r.attached ? '' : ' (not plugged in)'}</option>`).join('');
   $('#s-rx').value = settings.receiver;
@@ -549,6 +550,7 @@ function renderSettings() {
   $('#s-share').checked = settings.share;
   $('#share-state').textContent = !settings.share ? 'Off. Nothing is sent.'
     : !settings.grid ? 'On, waiting for your grid square (below). Nothing is sent until it is set.'
+    : settings.grid.length == 4 ? 'On, with only a 4-character grid square (about 100 km). Press Find mine below, or add two more characters, so the map can place it to about 5 km. '
     : (settings.shareQueued ? `On. ${settings.shareQueued} summar${settings.shareQueued == 1 ? 'y is' : 'ies are'} waiting for the internet. ` : 'On. ')
       + (settings.shareStatus && settings.shareStatus != 'Sent' ? settings.shareStatus + ' ' : '')
       + (settings.shareLast ? 'Last sent ' + ago(settings.shareLast) + '. ' : '')
@@ -603,6 +605,7 @@ $('#test-alert').addEventListener('click', async () => {
   try { await post('/api/alert-test', {}); $('#alert-msg').textContent = 'Sent. Check your phone.'; }
   catch (e) { $('#alert-msg').textContent = e.message; }
 });
+$('#s-precise').addEventListener('change', async e => { if (!(await saveSettings({ gridPrecise: e.target.checked }))) e.target.checked = !e.target.checked; });
 $('#s-share').addEventListener('change', async e => { if (!(await saveSettings({ share: e.target.checked }))) e.target.checked = false; });
 $('#share-now').addEventListener('click', async () => {
   try { await post('/api/atlas-send', {}); toast('Sending…'); setTimeout(async () => { settings = await get('/api/settings'); renderSettings(); }, 4000); }
@@ -634,15 +637,20 @@ $('#save').addEventListener('click', async () => {
   $('#save-msg').textContent = ok ? 'Saved.' : '';
   if (ok) { setTimeout(() => $('#save-msg').textContent = '', 2500); poll(); }
 });
-function maidenhead(lat, lon) {
+function maidenhead(lat, lon) {      // 8 characters: field, square, subsquare, extended square
   lon = Math.min(Math.max(lon + 180, 0), 359.999999); lat = Math.min(Math.max(lat + 90, 0), 179.999999);
+  const sub = n => String.fromCharCode(97 + n);
+  const lo2 = lon % 2, la1 = lat % 1;
   return String.fromCharCode(65 + Math.floor(lon / 20)) + String.fromCharCode(65 + Math.floor(lat / 10)) +
-    Math.floor(lon % 20 / 2) + Math.floor(lat % 10);
+    Math.floor(lon % 20 / 2) + Math.floor(lat % 10) +
+    sub(Math.floor(lo2 * 12)) + sub(Math.floor(la1 * 24)) +
+    Math.floor(lo2 * 12 % 1 * 10) + Math.floor(la1 * 24 % 1 * 10);
 }
 function findGrid(input, saved) {
   if (!navigator.geolocation) return toast('This browser can’t share a location. Look up your grid square online.');
-  /* only the 4-character square is kept from the position, which stays in the browser */
-  navigator.geolocation.getCurrentPosition(p => { $(input).value = maidenhead(p.coords.latitude, p.coords.longitude).slice(0, 4); toast(saved); },
+  /* only the 8-character square (under 1 km) is kept from the position, which stays in the
+     browser; Atlas gets 6 of them unless "Share it to about 1 km" is on */
+  navigator.geolocation.getCurrentPosition(p => { $(input).value = maidenhead(p.coords.latitude, p.coords.longitude); toast(saved); },
     () => toast('Location isn’t available here (browsers only allow it on this computer or over https). Type it instead.'), { timeout: 8000, maximumAge: 3600e3 });
 }
 $('#find-grid').addEventListener('click', () => findGrid('#s-grid', 'Found it. Press Save to keep it.'));
