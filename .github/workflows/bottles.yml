@@ -1,0 +1,45 @@
+# Homebrew bottles: prebuilt packages so `brew install ErikThiart/sdr/msi2500-sdr`
+# doesn't have to compile (and doesn't trip over outdated Command Line Tools).
+# Run it by hand after the tap points at a new release tag.
+# The bottle lines it prints go into Formula/msi2500-sdr.rb in ErikThiart/homebrew-sdr.
+name: Homebrew bottles
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag, for example v1.0.1
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  bottle:
+    name: Bottle (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-15-intel, macos-26]
+    steps:
+      - name: Build the bottle from the tap
+        env:
+          HOMEBREW_NO_INSTALL_FROM_API: 1
+          HOMEBREW_NO_AUTO_UPDATE: 1
+        run: |
+          brew tap ErikThiart/sdr
+          brew install --build-bottle ErikThiart/sdr/msi2500-sdr
+          brew test ErikThiart/sdr/msi2500-sdr
+          brew bottle --json --root-url "https://github.com/ErikThiart/waveglass-core/releases/download/${{ inputs.tag }}" ErikThiart/sdr/msi2500-sdr
+          # brew writes name--version.tag.bottle.tar.gz; the download URL has a single dash
+          for j in *.bottle.json; do
+            local=$(jq -r '.[].bottle.tags[].local_filename' "$j")
+            remote=$(jq -r '.[].bottle.tags[].filename' "$j")
+            mv "$local" "$remote"
+            jq -r '.[].bottle.tags | to_entries[] | "    sha256 cellar: \(.value.cellar), \(.key): \"\(.value.sha256)\""' "$j" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Add it to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ inputs.tag }}" *.bottle.tar.gz *.bottle.json --clobber --repo ErikThiart/waveglass-core
