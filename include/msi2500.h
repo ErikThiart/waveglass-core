@@ -34,8 +34,8 @@ extern "C" {
 
 #define MSI2500_VERSION_MAJOR 1
 #define MSI2500_VERSION_MINOR 0
-#define MSI2500_VERSION_PATCH 0
-#define MSI2500_VERSION       "1.0.0"
+#define MSI2500_VERSION_PATCH 1
+#define MSI2500_VERSION       "1.0.1"
 
 #if defined(_WIN32)
 #  define MSI_API __declspec(dllexport)

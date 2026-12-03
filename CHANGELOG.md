@@ -2,7 +2,7 @@
 
 This project uses [semantic versioning](https://semver.org). The public API is the contents of `include/msi2500.h` and `include/msi2500_dsp.h`.
 
-## Unreleased
+## 1.0.1 (2026-12-03)
 
 ### Changed
 - The driver is now published as **Waveglass Core**, the open-source part of Waveglass. The library (`libmsi2500`), headers, C API, pkg-config name and SoapySDR driver key (`driver=msi2500`) are unchanged, so nothing that builds against 1.0 needs to change.
@@ -11,7 +11,7 @@ This project uses [semantic versioning](https://semver.org). The public API is t
 ### Fixed
 - Narrow FM audio now passes through a 300 Hz high-pass (4th-order Butterworth). Before, a transmitter off frequency left a constant level in the audio (a handheld 2 kHz off gave −0.29 of full scale), and CTCSS sub-tones came through. Found with a test transmitter; see `docs/research/log.md`.
 
-### Added
+### Added, in Waveglass Station (now in its own repository)
 - Waveglass Station's dashboard now follows the Waveglass app and website: a sidebar with live subtitles, a status bar, and settings laid out as grouped rows that save as you change them. The location section explains grid squares in plain words, shows what each pair of characters means and how big an area it is, and draws the square. Because browsers only share a location with secure pages, a station opened over the local network hands off to `erikthiart.com/waveglass/locate/`, which works out the square on the phone or computer and sends only the square back; a position pasted from a maps app also works.
 - Waveglass Station (`station/`), an always-on logger with a web dashboard, built on the library: scanning, an activity log, busy hours, transmitter fingerprints, FM names and aircraft; recordings of starred channels with whisper.cpp transcripts and search; phone alerts (ntfy, Telegram); a weekly Waveglass Atlas summary; RTL-SDR dongles through librtlsdr; a built-in simulated receiver; light scanning for the Raspberry Pi; a first-run setup page; and a one-line installer (`station/get.sh`). CI builds it on x86_64 and arm64 and runs it against the simulator (`station/tests/smoke.sh`).
 - Station recordings: a squelch that ends calls on hiss, labels for digital voice and data channels (steady level) instead of recording them, the Silero voice detector and a radio-vocabulary prompt for whisper.cpp, a voice-band filter and level control before transcribing, and recordings with no speech deleted. Measurements in `docs/research/log.md`.

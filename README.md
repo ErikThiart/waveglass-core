@@ -2,7 +2,7 @@
 
 A driver for the cheap USB radio receivers built on the Mirics MSi2500 chip: the original SDRplay RSP1 and the many "MSI.SDR" clones (USB ID `1df7:2500`). It runs in userspace on top of libusb, so macOS needs no kernel extension, and it ships with a signal-processing library, command-line tools and a SoapySDR module.
 
-Version 1.0.0. MIT licence. It is part of [Waveglass](https://erikthiart.com/waveglass/).
+Version 1.0.1. MIT licence. It is part of [Waveglass](https://erikthiart.com/waveglass/).
 
 Waveglass is four pieces, and two of them are open source:
 
