@@ -26,6 +26,7 @@
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: dark;
 }
+[hidden] { display: none !important; }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--frost); }
 body { font: 14px/1.45 var(--font); letter-spacing: -.008em; -webkit-font-smoothing: antialiased; min-height: 100vh; }
