@@ -2,6 +2,8 @@
 
 Waveglass Station turns a Linux computer or Raspberry Pi with a USB radio receiver into a logger that never switches off. It scans the bands about once a second, writes down every transmission it hears, and shows the results on a web page you can open on that computer or on your phone.
 
+It's part of [Waveglass](https://erikthiart.com/waveglass/), and its page on the website is [erikthiart.com/waveglass/station](https://erikthiart.com/waveglass/station/). It runs on [Waveglass Core](../README.md), the driver in the rest of this repository, and feeds the [Waveglass Atlas](https://erikthiart.com/waveglass/atlas/) map. How the recording and transcription chain was tuned is in the [research log](../docs/research/log.md) and section 6.3 of the [paper](../docs/paper/).
+
 ![The Now page of the dashboard, running on the built-in simulated receiver](../docs/img/station-now.png)
 
 ## Quick start
@@ -101,7 +103,7 @@ Press *Send a test* to check. Alerts go out through the `curl` program. A starre
 
 ## Waveglass Atlas
 
-Waveglass Atlas (erikthiart.com/waveglass/atlas) is a free community map of how busy the radio bands are, and an open research dataset. Sharing is **on by default**, and the first-run setup says so next to its off switch; Settings → Waveglass Atlas turns it off at any time.
+[Waveglass Atlas](https://erikthiart.com/waveglass/atlas/) is a free community map of how busy the radio bands are, and an open research dataset. Sharing is **on by default**, and the first-run setup says so next to its off switch; Settings → Waveglass Atlas turns it off at any time.
 
 What goes out, once a week, as `waveglass.spectrum-summary/1`: busy seconds per band and per channel for each hour of the week, the channels' modes and call counts, transmitter counts, the grid square to **6 characters** (a subsquare, about 5 km; 8 characters, under 1 km, only if you turn on *Share it to about 1 km*), your antenna description, and a random station id. Never recordings, transcripts, names, exact times or your exact position. *Find mine* asks the browser for the position, turns it into an 8-character square in the browser, and keeps only that. *See exactly what is sent* shows the file.
 
@@ -148,7 +150,7 @@ From Settings → "Take the data with you", or directly:
 | `/export/transmissions.csv` | Every transmission of the last week. |
 | `/export/aircraft.csv` | Every aircraft heard. |
 
-The summary and table follow `docs/SPECTRUM-MAP.md` in the Waveglass app, with the same rules: only channels heard at least three times, hours in UTC, and no times, recordings or names.
+The summary and table follow the same rules as the [Waveglass Mac app](https://erikthiart.com/waveglass/)'s Atlas sharing: only channels heard at least three times, hours in UTC, and no times, recordings or names.
 
 ## Running it by hand
 
