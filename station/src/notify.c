@@ -11,7 +11,10 @@
 #define _GNU_SOURCE
 #include "station.h"
 
+#include <dirent.h>
 #include <errno.h>
+#include <sys/stat.h>
+#include <sys/timex.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -116,7 +119,94 @@ void atlas_upload_now(void)
     pthread_cond_signal(&qcv);
 }
 
-static void atlas_upload(int forced)
+/* ---- Waveglass Atlas: a weekly summary, stored and forwarded ----
+ *
+ * A station may be on a hill with solar power and internet only now and then. So the
+ * weekly summary is not sent straight away: it goes into the outbox folder, and the
+ * outbox is emptied oldest first whenever the map server can be reached. The server
+ * keeps one summary per station per day, so sending one twice never counts twice.
+ */
+
+#define OUTBOX_MAX 120                    /* about two years of weekly summaries */
+
+int clock_synced(void)
+{
+    struct timex tx = { 0 };
+    int st = adjtimex(&tx);
+    return st != TIME_ERROR && !(tx.status & STA_UNSYNC);
+}
+
+static void outbox_dir(char *p, size_t n, const char *sub) { snprintf(p, n, "%s/outbox%s", S.dir, sub); }
+
+static int name_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+/* The outbox's files, oldest first (named by date). Returns the count; frees with outbox_free. */
+static int outbox_list(char ***out)
+{
+    char d[1100]; outbox_dir(d, sizeof d, "");
+    DIR *dir = opendir(d);
+    int n = 0, cap = 0; char **v = NULL;
+    if (dir) {
+        struct dirent *e;
+        while ((e = readdir(dir))) {
+            size_t l = strlen(e->d_name);
+            if (l < 6 || strcmp(e->d_name + l - 5, ".json")) continue;
+            if (n == cap) { cap = cap ? cap * 2 : 16; v = realloc(v, sizeof *v * (size_t)cap); }
+            v[n++] = strdup(e->d_name);
+        }
+        closedir(dir);
+    }
+    if (n) qsort(v, (size_t)n, sizeof *v, name_cmp);
+    *out = v;
+    return n;
+}
+static void outbox_free(char **v, int n) { for (int i = 0; i < n; i++) free(v[i]); free(v); }
+
+int atlas_queued(void) { char **v; int n = outbox_list(&v); outbox_free(v, n); return n; }
+
+/* Put this week's summary in the outbox (called with S.lock held). */
+static void snapshot(double now)
+{
+    char d[1100], path[1300], day[11];
+    outbox_dir(d, sizeof d, "");
+    mkdir(d, 0700);
+    day_utc(now, day);
+    snprintf(path, sizeof path, "%s/%s.json", d, day);
+    sbuf b; sb_init(&b);
+    export_summary(&b);
+    if (write_file_atomic(path, b.s, b.len) == 0) {
+        S.set.share_snap = now;
+        logmsg("Atlas summary for %s is in the outbox", day);
+    } else logmsg("could not write %s", path);
+    sb_free(&b);
+    /* keep the outbox to size: the oldest go first (the newest summary has all the history) */
+    char **v; int n = outbox_list(&v);
+    for (int i = 0; i + OUTBOX_MAX < n; i++) { snprintf(path, sizeof path, "%s/%s", d, v[i]); unlink(path); }
+    outbox_free(v, n);
+    settings_save();
+}
+
+/* A default route that appeared or changed: a network came up, so try now. */
+static int network_changed(void)
+{
+    static unsigned long last = 1;
+    unsigned long h = 0;
+    FILE *f = fopen("/proc/net/route", "r");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof line, f)) {
+            char ifc[32]; unsigned long dst, gw;
+            if (sscanf(line, "%31s %lx %lx", ifc, &dst, &gw) == 3 && dst == 0)
+                for (const char *p = line; *p; p++) h = h * 31 + (unsigned char)*p;
+        }
+        fclose(f);
+    }
+    int changed = h && h != last && last != 1;
+    last = h;
+    return changed;
+}
+
+static void atlas_work(int forced)
 {
     pthread_mutex_lock(&S.lock);
     settings_t s = S.set;
@@ -126,46 +216,65 @@ static void atlas_upload(int forced)
         pthread_mutex_unlock(&S.lock);
         return;
     }
-    if (!s.share || !s.grid[0] || !s.share_url[0] || (!S.nch && !S.nbands) ||
-        (!forced && (now - s.share_last < 7 * 86400 || now < s.share_next))) {
+    if (!s.share || !s.grid[0] || !s.share_url[0]) {
         if (forced && !s.grid[0]) snprintf(S.set.share_status, sizeof S.set.share_status, "Set the grid square first.");
         pthread_mutex_unlock(&S.lock);
         return;
     }
-    sbuf b; sb_init(&b);
-    export_summary(&b);
-    char path[1100];
-    snprintf(path, sizeof path, "%s/summary-upload.json", S.dir);
-    write_file_atomic(path, b.s, b.len);
-    sb_free(&b);
+    /* a week of listening (or "Send now") makes a summary, internet or not */
+    if ((S.nch || S.nbands) && (forced || now - s.share_snap >= 7 * 86400)) snapshot(now);
     pthread_mutex_unlock(&S.lock);
 
-    char data[1200], out[2048];
-    snprintf(data, sizeof data, "@%s", path);
-    char *argv[] = { "curl", "-s", "-m", "30", "-o", "/dev/null", "-w", "\n%{http_code}", "-H", "Content-Type: application/json",
-                     "-H", "X-Waveglass-Schema: waveglass.spectrum-summary/1", "--data-binary", data, s.share_url, NULL };
-    int code = curl(argv, out, sizeof out);
-    pthread_mutex_lock(&S.lock);
-    if (code >= 200 && code < 300) {
-        S.set.share_last = now_s();
-        S.set.share_fails = 0;
-        S.set.share_next = 0;
-        snprintf(S.set.share_status, sizeof S.set.share_status, "Sent");
-        logmsg("Atlas summary sent");
-    } else {
-        /* try again later, waiting longer each time: 30 min, 1 h, 2 h ... at most a day.
-           The summary is made afresh each try, and the server keeps one per station per
-           day, so a repeat never counts twice. */
-        S.set.share_fails++;
-        double wait = 1800 * pow(2, S.set.share_fails - 1);
-        if (wait > 86400) wait = 86400;
-        S.set.share_next = now_s() + wait;
-        if (code == 0) snprintf(S.set.share_status, sizeof S.set.share_status, "Couldn't reach the map server. It will try again by itself.");
-        else snprintf(S.set.share_status, sizeof S.set.share_status, "The map server refused the summary (HTTP %d). It will try again later.", code);
-        logmsg("Atlas summary not sent (HTTP %d); next try in %.0f minutes", code, wait / 60);
+    if (!forced && now < s.share_next && !network_changed()) return;
+
+    char **v; int n = outbox_list(&v);
+    char d[1100]; outbox_dir(d, sizeof d, "");
+    int sent = 0;
+    for (int i = 0; i < n; i++) {
+        char path[1300], data[1320], out[2048];
+        snprintf(path, sizeof path, "%s/%s", d, v[i]);
+        snprintf(data, sizeof data, "@%s", path);
+        char *argv[] = { "curl", "-s", "-m", "30", "--connect-timeout", "10", "-o", "/dev/null", "-w", "\n%{http_code}",
+                         "-H", "Content-Type: application/json", "-H", "X-Waveglass-Schema: waveglass.spectrum-summary/1",
+                         "--data-binary", data, s.share_url, NULL };
+        int code = curl(argv, out, sizeof out);
+        pthread_mutex_lock(&S.lock);
+        if (code >= 200 && code < 300) {
+            unlink(path);
+            sent++;
+            S.set.share_last = now_s();
+            S.set.share_fails = 0;
+            S.set.share_next = 0;
+            snprintf(S.set.share_status, sizeof S.set.share_status, "Sent");
+        } else if (code >= 400 && code < 500 && code != 408 && code != 429) {
+            /* refused as it is: set it aside, so it can't hold up the ones behind it */
+            char rej[1100], to[1400];
+            outbox_dir(rej, sizeof rej, "/refused");
+            mkdir(rej, 0700);
+            snprintf(to, sizeof to, "%s/%s", rej, v[i]);
+            rename(path, to);
+            snprintf(S.set.share_status, sizeof S.set.share_status, "The map server refused a summary (HTTP %d); it was set aside.", code);
+            logmsg("Atlas summary %s refused (HTTP %d), moved to outbox/refused", v[i], code);
+        } else {
+            /* no connection: try again by itself, waiting longer each time (5 min, 10, 20 ...
+               at most 6 hours), and at once when a network comes up */
+            S.set.share_fails++;
+            double wait = 300 * pow(2, S.set.share_fails - 1 > 10 ? 10 : S.set.share_fails - 1);
+            if (wait > 6 * 3600) wait = 6 * 3600;
+            S.set.share_next = now_s() + wait;
+            int left = n - i;
+            if (code == 0) snprintf(S.set.share_status, sizeof S.set.share_status, "No internet right now. %d summar%s waiting; it sends them by itself.", left, left == 1 ? "y is" : "ies are");
+            else snprintf(S.set.share_status, sizeof S.set.share_status, "The map server didn't answer properly (HTTP %d). It will try again.", code);
+            logmsg("Atlas: %d waiting, not sent (HTTP %d); next try in %.0f minutes", left, code, wait / 60);
+            settings_save();
+            pthread_mutex_unlock(&S.lock);
+            break;
+        }
+        settings_save();
+        pthread_mutex_unlock(&S.lock);
     }
-    settings_save();
-    pthread_mutex_unlock(&S.lock);
+    if (sent) logmsg("Atlas: %d summar%s sent", sent, sent == 1 ? "y" : "ies");
+    outbox_free(v, n);
 }
 
 static void *notify_main(void *a)
@@ -195,8 +304,16 @@ static void *notify_main(void *a)
             const char *e = send_now(title, body, &s);
             if (e && strcmp(e, "No alert service is set up yet.")) logmsg("alert not sent: %s", e);
         }
-        if (upload_requested) { upload_requested = 0; atlas_upload(1); }
-        else if (now_s() - last_check > 600) { last_check = now_s(); atlas_upload(0); }
+        if (upload_requested) { upload_requested = 0; atlas_work(1); }
+        else if (now_s() - last_check >= 60) {
+            double now = now_s();
+            /* listening time with no correct clock, reported with the summary */
+            if (last_check > 0 && !clock_synced() && S.receiver_present) {
+                pthread_mutex_lock(&S.lock); S.set.clock_unsynced += now - last_check; pthread_mutex_unlock(&S.lock);
+            }
+            last_check = now;
+            atlas_work(0);
+        }
     }
     return NULL;
 }

@@ -106,8 +106,20 @@ Waveglass Atlas (erikthiart.com/waveglass/atlas) is a free community map of how 
 What goes out, once a week, as `waveglass.spectrum-summary/1`: busy seconds per band and per channel for each hour of the week, the channels' modes and call counts, transmitter counts, the **4-character** grid square (about 100 × 200 km, even if you typed a finer one), your antenna description, and a random station id. Never recordings, transcripts, names, exact times or your exact location. *See exactly what is sent* shows the file.
 
 - Nothing is sent until a grid square is set, and the first summary waits for a day of listening.
-- If the map server can't be reached, it tries again by itself: after 30 minutes, then 1, 2, 4 hours and so on, at most a day apart. The server keeps one summary per station per day, so a repeat never counts twice.
+- With no internet, summaries wait in an outbox and go out by themselves later (see [Off the grid](#off-the-grid-solar-no-internet)).
 - Once the simulator has run, that station sends nothing.
+
+## Off the grid: solar, no internet
+
+Waveglass Station is made to be left somewhere with solar power and internet only now and then (a phone hotspot on a visit, a 4G dongle that comes and goes).
+
+- **It needs no internet to work.** Scanning, the log, recordings and transcripts all run on the device. The dashboard works over the local Wi-Fi or the Pi's own hotspot.
+- **Atlas summaries wait for the internet.** Every week of listening, the summary goes into the `outbox/` folder whether or not there is a connection. When the map server can be reached, the outbox is sent oldest first. After a failed try it waits 5 minutes, then 10, 20 and so on, at most 6 hours, but it tries at once whenever a network comes up (a new default route). The server keeps one summary per station per day, so a summary sent twice is never counted twice. The outbox holds about two years; a summary the server refuses is set aside in `outbox/refused/` so it can't hold up the rest.
+- **The clock.** A Raspberry Pi 4 has no clock battery. Started with no internet, it carries on from the time it last saved, which is wrong by however long it was off, so activity lands in the wrong hours. The station counts the hours it listens with an unset clock and puts that in the summary, and the map leaves out stations whose hours can't be trusted. For an off-grid Pi 4, add a battery clock (a DS3231 module, a few dollars, on the GPIO pins) or a GPS. A Pi 5 has a clock connector; fit its battery.
+- **Power cuts.** Every file is written whole and then swapped in, so a power cut leaves the old or the new version, never half of one. On a Pi (light scanning) the history is saved every 5 minutes instead of every minute, to spare the SD card; a power cut loses at most that much. The service starts by itself when power returns. Use a good SD card (an "endurance" card), and a supply or solar controller with a low-voltage cut-off that switches off cleanly rather than browning out.
+- **Disk.** Recordings stop when less than 300 MB is free and are kept within their space limit, oldest out first; the history and summaries are small.
+- **Less power.** Light scanning is on by default on a Pi. Turning transcripts off, or using the tiny.en model, saves the most. Scanning only some hours of the day is not there yet.
+- **Wi-Fi.** Add the networks it may find (your phone's hotspot, for example) on the Pi with `sudo nmtui` before you leave it; it joins them by itself when they appear.
 
 ## Where things are kept
 
@@ -119,6 +131,7 @@ What goes out, once a week, as `waveglass.spectrum-summary/1`: busy seconds per 
 | `station.json` | The aircraft log and running totals. |
 | `settings.json` | Your choices from the Settings page. It holds the Telegram bot token, so it is readable only by you. |
 | `clips/`, `clips.json` | Recordings, by day, and their transcripts. |
+| `outbox/` | Atlas summaries waiting for the internet. |
 | `whisper/` | whisper.cpp, its speech model and the Silero voice detector, if installed with `--with-transcripts`. |
 
 The history is saved every minute and when the station stops, each file written whole and then swapped in, so a power cut never leaves half a file. Recordings stop while the disk has less than 300 MB free. The service restarts by itself whenever it stops, and its log goes to the system journal, which keeps it to size.

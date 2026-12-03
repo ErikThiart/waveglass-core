@@ -549,8 +549,11 @@ function renderSettings() {
   $('#s-share').checked = settings.share;
   $('#share-state').textContent = !settings.share ? 'Off. Nothing is sent.'
     : !settings.grid ? 'On, waiting for your grid square (below). Nothing is sent until it is set.'
-    : settings.shareStatus ? settings.shareStatus + (settings.shareLast ? ' · last sent ' + ago(settings.shareLast) : '')
-    : settings.shareNext > Date.now() / 1000 ? 'On. The next summary goes out ' + until(settings.shareNext) + '.' : 'On. A summary goes out soon.';
+    : (settings.shareQueued ? `On. ${settings.shareQueued} summar${settings.shareQueued == 1 ? 'y is' : 'ies are'} waiting for the internet. ` : 'On. ')
+      + (settings.shareStatus && settings.shareStatus != 'Sent' ? settings.shareStatus + ' ' : '')
+      + (settings.shareLast ? 'Last sent ' + ago(settings.shareLast) + '. ' : '')
+      + (!settings.shareQueued && settings.shareNext > Date.now() / 1000 ? 'The next summary is made ' + until(settings.shareNext) + '.' : '')
+      + (settings.clockSynced ? '' : ' The clock has not been set from the internet yet, so the hours may be off; the summary says so.');
   $('#data-dir').textContent = `The history is kept in ${settings.dataDir} on the station's computer and saved every minute.`;
 }
 

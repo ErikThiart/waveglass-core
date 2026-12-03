@@ -200,6 +200,8 @@ typedef struct {
     double share_last;
     double share_next;          /* after a failed upload: not before this */
     int    share_fails;
+    double share_snap;          /* when the last weekly summary was put in the outbox */
+    double clock_unsynced;      /* seconds listened while the system clock was not synchronised */
     char   share_status[160];
     int    setup_done;
 } settings_t;
@@ -271,6 +273,9 @@ void   settings_save(void);
 /* exports (caller holds the lock) */
 void   export_activity(sbuf *b);
 void   export_summary(sbuf *b);
+void   day_utc(double t, char out[11]);
+int    clock_synced(void);
+int    atlas_queued(void);
 void   export_csv(sbuf *b);
 void   export_transmissions_csv(sbuf *b);
 void   export_aircraft_csv(sbuf *b);

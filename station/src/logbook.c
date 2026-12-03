@@ -47,7 +47,7 @@ void day_key(double t, char out[11])
     strftime(out, 11, "%Y-%m-%d", &tm);
 }
 
-static void day_utc(double t, char out[11])
+void day_utc(double t, char out[11])
 {
     time_t s = (time_t)t;
     struct tm tm;
@@ -566,6 +566,8 @@ void settings_save(void)
     sb_puts(&b, ",\n  \"shareLast\": "); sb_jnum(&b, s->share_last);
     sb_puts(&b, ",\n  \"shareNext\": "); sb_jnum(&b, s->share_next);
     sb_printf(&b, ",\n  \"shareFails\": %d", s->share_fails);
+    sb_puts(&b, ",\n  \"shareSnapshot\": "); sb_jnum(&b, s->share_snap);
+    sb_puts(&b, ",\n  \"clockUnsynced\": "); sb_jnum(&b, s->clock_unsynced);
     sb_puts(&b, ",\n  \"shareStatus\": "); sb_jstr(&b, s->share_status);
     sb_printf(&b, ",\n  \"setupDone\": %s", s->setup_done ? "true" : "false");
     sb_puts(&b, "\n}\n");
@@ -598,7 +600,9 @@ static void save_extra(void)
 void logbook_save(int force)
 {
     double now = now_s();
-    if (!force && (!S.dirty || now - last_save < 60)) return;
+    /* every minute; every 5 in light scanning (a Raspberry Pi's SD card): a power cut
+       loses at most that much, and every file is replaced whole, never half-written */
+    if (!force && (!S.dirty || now - last_save < (S.set.light ? 300 : 60))) return;
     prune(now);
     sbuf b; sb_init(&b);
     export_activity(&b);
@@ -639,7 +643,7 @@ static void load_settings(void)
     snprintf(s->share_url, sizeof s->share_url, "https://erikthiart.com/waveglass/atlas/contribute.php");
     s->share = 1;                   /* on by default, shown in the first-run setup with an off switch;
                                        nothing goes out until a grid square is set */
-    s->share_next = now_s() + 86400;  /* the first summary after a day of listening, not a few minutes */
+    s->share_snap = now_s() - 6 * 86400;  /* the first summary after a day of listening, then weekly */
 
     char p[1100]; path_in(p, sizeof p, "settings.json");
     char *txt = read_file(p, NULL);
@@ -679,6 +683,9 @@ static void load_settings(void)
         s->share_last = json_num(j, "shareLast", 0);
         s->share_next = json_num(j, "shareNext", 0);
         s->share_fails = (int)json_num(j, "shareFails", 0);
+        /* before the outbox, the last upload was also the last summary */
+        s->share_snap = json_num(j, "shareSnapshot", s->share_last ? s->share_last : s->share_snap);
+        s->clock_unsynced = json_num(j, "clockUnsynced", 0);
         if ((v = json_str(j, "shareStatus"))) snprintf(s->share_status, sizeof s->share_status, "%s", v);
         /* an existing station has been set up already, whatever the file says */
         s->setup_done = (int)json_num(j, "setupDone", 1);
@@ -891,7 +898,10 @@ void export_summary(sbuf *b)
     }
     free(xl);
     day_utc(now, day);
-    sb_puts(b, "\n  ],\n  \"contributor\" : "); sb_jstr(b, S.set.contributor);
+    /* a station with no internet may have no correct time (a Raspberry Pi 4 has no clock
+       battery): say so, so the map can leave its hours out */
+    sb_printf(b, "\n  ],\n  \"clock\" : {\"synced\":%s,\"unsyncedHours\":%.0f},\n  \"contributor\" : ",
+              clock_synced() ? "true" : "false", S.set.clock_unsynced / 3600); sb_jstr(b, S.set.contributor);
     /* only the 4-character square (about 100 x 200 km), even when a finer one is set */
     char grid4[5]; snprintf(grid4, sizeof grid4, "%.4s", S.set.grid);
     sb_printf(b, ",\n  \"generated\" : \"%s\",\n  \"grid\" : ", day); sb_jstr(b, grid4);
