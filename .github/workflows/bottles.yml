@@ -32,14 +32,12 @@ jobs:
           brew install --build-bottle ErikThiart/sdr/msi2500-sdr
           brew test ErikThiart/sdr/msi2500-sdr
           brew bottle --json --root-url "https://github.com/ErikThiart/waveglass-core/releases/download/${{ inputs.tag }}" ErikThiart/sdr/msi2500-sdr
+          ls -la
+          cat *.json
           # brew writes name--version.tag.bottle.tar.gz; the download URL has a single dash
-          for j in *.bottle.json; do
-            local=$(jq -r '.[].bottle.tags[].local_filename' "$j")
-            remote=$(jq -r '.[].bottle.tags[].filename' "$j")
-            mv "$local" "$remote"
-            jq -r '.[].bottle.tags | to_entries[] | "    sha256 cellar: \(.value.cellar), \(.key): \"\(.value.sha256)\""' "$j" | tee -a "$GITHUB_STEP_SUMMARY"
-          done
+          for f in *--*.tar.gz; do mv "$f" "${f/--/-}"; done
+          ls -la
       - name: Add it to the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ inputs.tag }}" *.bottle.tar.gz *.bottle.json --clobber --repo ErikThiart/waveglass-core
+        run: gh release upload "${{ inputs.tag }}" *.tar.gz --clobber --repo ErikThiart/waveglass-core
