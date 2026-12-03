@@ -30,6 +30,18 @@ static char found_bin[1300], found_model[1300], found_vad[1300];
 
 const char *whisper_status(void) { return wstatus; }
 
+int is_raspberry_pi(void)
+{
+    static int known = -1;
+    if (known < 0) {
+        char m[128] = "";
+        FILE *f = fopen("/proc/device-tree/model", "r");
+        if (f) { size_t n = fread(m, 1, sizeof m - 1, f); m[n] = 0; fclose(f); }
+        known = strstr(m, "Raspberry Pi") != NULL;
+    }
+    return known;
+}
+
 static void mkdir_p(const char *path)
 {
     char tmp[1400];
@@ -205,7 +217,11 @@ static void find_whisper(void)
     else if (S.set.whisper_model[0] && access(S.set.whisper_model, R_OK) == 0)
         snprintf(found_model, sizeof found_model, "%s", S.set.whisper_model);
     else {
-        const char *models[] = { "ggml-base.en.bin", "ggml-base.bin", "ggml-tiny.en.bin", "ggml-tiny.bin", "ggml-small.en.bin", NULL };
+        /* on a Raspberry Pi the tiny model first: a Pi 4 does a 65 s recording in 21 s with
+           it on 3 cores (research log, 2026-12-03) */
+        const char *pc[] = { "ggml-base.en.bin", "ggml-base.bin", "ggml-tiny.en.bin", "ggml-tiny.bin", "ggml-small.en.bin", NULL };
+        const char *pi[] = { "ggml-tiny.en.bin", "ggml-tiny.bin", "ggml-base.en.bin", "ggml-base.bin", "ggml-small.en.bin", NULL };
+        const char **models = is_raspberry_pi() ? pi : pc;
         char c[1200];
         for (int i = 0; models[i] && !found_model[0]; i++) {
             snprintf(c, sizeof c, "%s/%s", base, models[i]);
@@ -251,8 +267,12 @@ static char *transcribe(const char *wav, int vad)
     snprintf(txt, sizeof txt, "%s.txt", out);
     unlink(txt);
     long cores = sysconf(_SC_NPROCESSORS_ONLN);
-    char threads[8];
-    snprintf(threads, sizeof threads, "%ld", cores > 2 ? (cores / 2 > 4 ? 4 : cores / 2) : 1);
+    char threads[24];
+    /* half the cores, at most 4; on a Raspberry Pi 3, leaving one for the radio: a Pi 4
+       with all 4 cores transcribing restarted every time (research log, 2026-12-03) */
+    long nt = is_raspberry_pi() ? (cores > 3 ? 3 : cores > 1 ? cores - 1 : 1) : cores > 2 ? (cores / 2 > 4 ? 4 : cores / 2) : 1;
+    if (getenv("WG_WHISPER_THREADS")) nt = atol(getenv("WG_WHISPER_THREADS"));
+    snprintf(threads, sizeof threads, "%ld", nt > 0 ? nt : 1);
     pid_t pid = fork();
     if (pid < 0) return NULL;
     if (pid == 0) {

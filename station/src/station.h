@@ -275,6 +275,7 @@ void   export_activity(sbuf *b);
 void   export_summary(sbuf *b);
 void   day_utc(double t, char out[11]);
 int    clock_synced(void);
+int    is_raspberry_pi(void);
 int    atlas_queued(void);
 void   export_csv(sbuf *b);
 void   export_transmissions_csv(sbuf *b);

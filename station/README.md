@@ -42,7 +42,7 @@ The station picks whichever receiver is plugged in (the MSi2500 first). Settings
 | Computer | Status |
 |---|---|
 | Linux PC or laptop, x86_64 | Tested (an MSI laptop running Linux Mint, around the clock). |
-| **Raspberry Pi 4 or 5**, Raspberry Pi OS 64-bit | Builds and passes the simulator test on 64-bit ARM in CI. **Not yet run on a real Pi.** It starts in *light scanning* (2.4 MS/s, smaller spectra), which suits a Pi with an RTL-SDR; turn it off in Settings on a Pi 5 with an MSi2500. Use the base.en speech model on a Pi 5 and tiny.en on a Pi 4. |
+| **Raspberry Pi 4 or 5**, Raspberry Pi OS 64-bit | Builds and passes the simulator test on 64-bit ARM in CI. **Not yet run on a real Pi.** It starts in *light scanning* (2.4 MS/s, smaller spectra), which suits a Pi with an RTL-SDR; turn it off in Settings on a Pi 5 with an MSi2500. On a Pi, `--with-transcripts` fetches tiny.en and transcribes on 3 cores: a Pi 4 (4 GB) does a 65 s recording in 21 s that way. With all 4 cores transcribing, the test Pi 4 restarted every time, so the fourth is left to the radio. On a Pi 5, `--with-transcripts=base` is worth trying. |
 | Raspberry Pi 3 and older, 32-bit systems | Not supported. |
 
 ## Install
@@ -118,7 +118,7 @@ Waveglass Station is made to be left somewhere with solar power and internet onl
 - **The clock.** A Raspberry Pi 4 has no clock battery. Started with no internet, it carries on from the time it last saved, which is wrong by however long it was off, so activity lands in the wrong hours. The station counts the hours it listens with an unset clock and puts that in the summary, and the map leaves out stations whose hours can't be trusted. For an off-grid Pi 4, add a battery clock (a DS3231 module, a few dollars, on the GPIO pins) or a GPS. A Pi 5 has a clock connector; fit its battery.
 - **Power cuts.** Every file is written whole and then swapped in, so a power cut leaves the old or the new version, never half of one. On a Pi (light scanning) the history is saved every 5 minutes instead of every minute, to spare the SD card; a power cut loses at most that much. The service starts by itself when power returns. Use a good SD card (an "endurance" card), and a supply or solar controller with a low-voltage cut-off that switches off cleanly rather than browning out.
 - **Disk.** Recordings stop when less than 300 MB is free and are kept within their space limit, oldest out first; the history and summaries are small.
-- **Less power.** Light scanning is on by default on a Pi. Turning transcripts off, or using the tiny.en model, saves the most. Scanning only some hours of the day is not there yet.
+- **Less power.** Light scanning is on by default on a Pi, and transcripts use tiny.en on 3 cores. Turning transcripts off saves the most. Scanning only some hours of the day is not there yet.
 - **Wi-Fi.** Add the networks it may find (your phone's hotspot, for example) on the Pi with `sudo nmtui` before you leave it; it joins them by itself when they appear.
 
 ## Where things are kept

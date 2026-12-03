@@ -603,7 +603,7 @@ Cutting the audio to the detector's pieces drops the quieter numbers. Used as a 
 **Limits.**
 - One speaker, one handheld, one phrase, mixed in rather than received through noise. The mix is a stand-in for a weak signal, not the same thing.
 - The 17 recordings that were not hiss alone were labelled without listening (below). A check by ear is still to do.
-- CPU was measured on the laptop only. There is no Raspberry Pi here; a Pi 4 is expected to be several times slower, which is why the README suggests tiny.en there.
+- CPU was first measured on the laptop only. Later the same day, on Erik's Raspberry Pi 4 (4 GB): tiny.en transcribed a 65 s recording in 21 s on 3 cores (0.32 × real time). With 4 threads the Pi restarted every time, at 49 °C and with no undervoltage flag reported, so the cause is not settled (a supply dip too short to flag is the likeliest). The station now uses tiny.en and 3 threads on a Raspberry Pi.
 
 **Labelling the 17 recordings without listening.** Nobody could listen to them, so each of the 11 that passed the squelch and the 6 steady ones was judged three ways, against the test count mixed into hiss at 0 dB as a reference that does contain speech:
 
