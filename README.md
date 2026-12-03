@@ -1,13 +1,13 @@
 # Waveglass Core
 
-A driver for the cheap USB radio receivers built on the Mirics MSi2500 chip: the original SDRplay RSP1 and the many "MSI.SDR" clones (USB ID `1df7:2500`). It runs in userspace on top of libusb, so macOS needs no kernel extension, and it ships with a signal-processing library, command-line tools, a SoapySDR module and an always-on logger.
+A driver for the cheap USB radio receivers built on the Mirics MSi2500 chip: the original SDRplay RSP1 and the many "MSI.SDR" clones (USB ID `1df7:2500`). It runs in userspace on top of libusb, so macOS needs no kernel extension, and it ships with a signal-processing library, command-line tools and a SoapySDR module.
 
-Version 1.0.0. MIT licence. It is the open-source part of [Waveglass](https://erikthiart.com/waveglass/).
+Version 1.0.0. MIT licence. It is part of [Waveglass](https://erikthiart.com/waveglass/).
 
-Waveglass is four pieces, and this repository holds the two that are open source:
+Waveglass is four pieces, and two of them are open source:
 
 - **Waveglass Core**, the driver and signal-processing library: everything below.
-- **[Waveglass Station](station/README.md)**, the always-on logger for Linux and the Raspberry Pi, in `station/`. Its page on the website is [erikthiart.com/waveglass/station](https://erikthiart.com/waveglass/station/).
+- **[Waveglass Station](https://github.com/ErikThiart/waveglass-station)**, the always-on logger for Linux and the Raspberry Pi, in its own repository. Its page on the website is [erikthiart.com/waveglass/station](https://erikthiart.com/waveglass/station/).
 - **[Waveglass for Mac](https://erikthiart.com/waveglass/)**, the desktop app, built on this driver. It isn't open source; download it from the website.
 - **[Waveglass Atlas](https://erikthiart.com/waveglass/atlas/)**, a community map of how busy the radio bands are, fed by the app and by Station, with an open dataset.
 
@@ -130,7 +130,7 @@ In the application, choose "MSi2500 SDR". The gain mode is automatic gain, and "
 
 ## Waveglass Station
 
-[`station/`](station/README.md) is an always-on radio logger for Linux and the Raspberry Pi, built on this library. Leave a computer running with a receiver plugged in, either this driver's MSi2500 or an RTL-SDR dongle. It scans the bands around the clock, logs each transmission, records and transcribes the channels you choose, and shows it all on a web page you can open on your phone. Its README says what has and hasn't been tried on real hardware. To install it on a Raspberry Pi or Linux machine, follow [the Station page](https://erikthiart.com/waveglass/station/); it's one line.
+[Waveglass Station](https://github.com/ErikThiart/waveglass-station) is an always-on radio logger for Linux and the Raspberry Pi, built on this library. Leave a computer running with a receiver plugged in, either this driver's MSi2500 or an RTL-SDR dongle. It scans the bands around the clock, logs each transmission, records and transcribes the channels you choose, and shows it all on a web page you can open on your phone. Its README says what has and hasn't been tried on real hardware. To install it on a Raspberry Pi or Linux machine, follow [the Station page](https://erikthiart.com/waveglass/station/); it's one line.
 
 ## Known limits
 
