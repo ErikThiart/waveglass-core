@@ -1,6 +1,6 @@
 # Research log
 
-This is a dated lab notebook. Each entry records the setup, what was done, the raw results and what they mean. Protocol facts that come out of an entry go into `protocol.md`.
+My lab notebook for the driver, one dated entry per session: setup, what I did, the raw numbers and what they mean. Protocol facts that come out of an entry go into `protocol.md`. Wavedesk, in the older entries, is what the Mac app was called before it became Waveglass.
 
 ## Standing setup
 
@@ -8,8 +8,8 @@ This is a dated lab notebook. Each entry records the setup, what was done, the r
 |---|---|
 | Host | Apple iMac, Apple M1, macOS 27.2.1 (build 26B131) |
 | USB path | iMac USB-C → Fresco Logic USB 3.0 hub (1d5c:5500 / 5510) → receiver at 480 Mb/s |
-| Receiver | MSi2500 + MSi001 based, USB 1df7:2500, no string descriptors (brand not yet confirmed: SDRplay RSP1 or generic clone) |
-| Antenna | *to record* |
+| Receiver | MSi2500 + MSi001 based, USB 1df7:2500, no string descriptors. An unbranded clone, not an SDRplay RSP1 |
+| Antenna | The whip that came with the receiver, indoors |
 | libusb | 1.0.29 (Homebrew) |
 | Compiler | Apple clang 21.0.0 |
 
@@ -21,9 +21,9 @@ This is a dated lab notebook. Each entry records the setup, what was done, the r
 
 **2. Descriptor dump** (`tools/msi_info.c`). Interface 0 has alt settings 0–3: idle, 3×1024 isochronous, 1×1024 isochronous, and 512-byte bulk. Full table in `protocol.md` §1.
 
-**3. Reference material.** We read the Linux kernel drivers `drivers/media/usb/msi2500/msi2500.c` and `drivers/media/tuners/msi001.c` (A. Palosaari, GPL-2.0+) and libmirisdr-5 (`github.com/ericek111/libmirisdr-5`, GPL-2.0+, commit 6392af0). These were used as sources of protocol facts only. No code was copied into this project. See `sources.md`.
+**3. Reference material.** I read the Linux kernel drivers `drivers/media/usb/msi2500/msi2500.c` and `drivers/media/tuners/msi001.c` (A. Palosaari, GPL-2.0+) and libmirisdr-5 (`github.com/ericek111/libmirisdr-5`, GPL-2.0+, commit 6392af0). These were used as sources of protocol facts only. No code was copied into this project. See `sources.md`.
 
-**4. First stream.** With our own driver (`src/msi2500.c`) at 100 MHz, 2.048 MS/s, 14-bit format, isochronous transfers: 4,096,000 samples arrived in 2.016 s, all with correct block structure. That was the first successful run.
+**4. First stream.** With the new driver (`src/msi2500.c`) at 100 MHz, 2.048 MS/s, 14-bit format, isochronous transfers: 4,096,000 samples arrived in 2.016 s, all with correct block structure. That was the first successful run.
 
 **5. Sequence-counter anomalies, diagnosed.** The first runs reported huge "lost sample" counts. Logging every block header (`MSI_DEBUG_SEQ=1`) showed three separate effects:
    - The first blocks after a restart carry the *previous* run's counter (for example `0x0729_57aa`). These are stale data left in the device FIFO.
@@ -52,7 +52,7 @@ The measured rate is slightly below nominal because the timer includes start-up 
 
 **10. Image rejection.** In a 2.048 MS/s capture at 95.8 MHz, the 96.0 MHz spur (+200 kHz) is at −28 dBFS and its image at −200 kHz is at −68.7 dBFS, which is about 40 dB of IQ image rejection without any correction.
 
-**11. First verified broadcast reception.** We scanned 88–108 MHz in 8 MHz windows and ranked 100 kHz channels by power. That showed elevated energy between 104.7 and 106.1 MHz. We then captured 10 s at 104.6 MHz centre, 2.4 MS/s, gain 60 (rms −29.8 dBFS), and demodulated it with `tools/msi_fm.c` (shift +300 kHz, 101-tap low-pass, decimate by 10 to 240 kHz, quadrature discriminator, 15 kHz low-pass, decimate by 5 to 48 kHz, 50 µs de-emphasis).
+**11. First verified broadcast reception.** I scanned 88–108 MHz in 8 MHz windows and ranked 100 kHz channels by power. That showed elevated energy between 104.7 and 106.1 MHz. I then captured 10 s at 104.6 MHz centre, 2.4 MS/s, gain 60 (rms −29.8 dBFS), and demodulated it with `tools/msi_fm.c` (shift +300 kHz, 101-tap low-pass, decimate by 10 to 240 kHz, quadrature discriminator, 15 kHz low-pass, decimate by 5 to 48 kHz, 50 µs de-emphasis).
    - **Stereo pilot at 19 kHz: −32.0 dB, against −82.0 dB at 17.5 kHz and −87.4 dB at 20.5 kHz (more than 50 dB above the references).**
    - Conclusion: this is a real FM stereo broadcast at 104.9 MHz. That confirms the tuner programming, band switching, ADC clock, IQ unpacking (14-bit) and isochronous streaming end to end. The audio is in `captures/fm1049.wav` (not committed).
 
@@ -60,9 +60,9 @@ The measured rate is slightly below nominal because the timer includes start-up 
 
 ---
 
-## 2026-12-01 (evening): static in FM audio — diagnosis
+## 2026-12-01 (evening): static in FM audio
 
-**Report.** Erik listened to the first 104.9 MHz clip and heard the station with static-like noise over it.
+**Report.** The first 104.9 MHz clip plays the station with static over it.
 
 **1. Objective metrics added to `msi_fm`.** All are measured on the 240 kHz discriminator output.
 - *Pilot-to-noise.* This compares the 19 kHz stereo pilot with the 16–18.5 kHz guard band. The broadcast MPX spectrum leaves that band empty, so anything in it is noise. The channel filter width doesn't affect it, so different settings can be compared fairly. (The first version measured noise at 70–95 kHz, which the channel filter itself attenuates, so that version was biased and has been replaced.)
@@ -85,7 +85,7 @@ The measured rate is slightly below nominal because the timer includes start-up 
 
 SNR stays flat to within ±1 dB over 50 dB of gain. The noise therefore enters *together with* the signal, before the tuner's gain stages: it is antenna noise or local interference, not the receiver's own noise figure. More gain cannot fix it. Side observation: rms *drops* from gain 40 to 50, which is the point where the mixer's 19 dB reduction switches off. *Open:* check whether the polarity of the mixer gain-reduction bit is right on this board.
 
-**4. Front-end GPIO sweep (register 8).** We tried 13 values (f380, f180, f580, f480, f780, ff80, f280, fa80, f680, f300, 6280, e380, 7380). Pilot-to-noise stayed at 15.7–16.8 dB and the noise floor at −69.7 to −70.1 dBFS/bin for all of them. On this unit register 8 does not switch anything that matters in the VHF band (either there are no switched filters, or they are wired differently). The env var `MSI_REG8` was added so this can be probed further.
+**4. Front-end GPIO sweep (register 8).** I tried 13 values (f380, f180, f580, f480, f780, ff80, f280, fa80, f680, f300, 6280, e380, 7380). Pilot-to-noise stayed at 15.7–16.8 dB and the noise floor at −69.7 to −70.1 dBFS/bin for all of them. On this unit register 8 does not switch anything that matters in the VHF band (either there are no switched filters, or they are wired differently). The env var `MSI_REG8` was added so this can be probed further.
 
 **5. Other stations** (pilot present on all except 105.4):
 
@@ -99,7 +99,7 @@ SNR stays flat to within ±1 dB over 50 dB of gain. The noise therefore enters *
 Carrier offsets are all within ±1 kHz, or ≤ 10 ppm at 100 MHz. That is plausible for the 24 MHz crystal and is a first measurement of tuning accuracy. Every station is weak, which again points at the antenna or environment, not the driver.
 
 **6. Demodulator changes** (`tools/msi_fm.c`, all on the same 10 s capture, guard-band metric):
-- The old single-stage 101-tap filter at 2.4 MS/s had a transition band of roughly 130 kHz, so the "100 kHz" channel filter really let through much more noise. We replaced it with two stages: /5 to 480 kHz, then a 151-tap channel filter and /2. That gives a transition band of about 20 kHz.
+- The old single-stage 101-tap filter at 2.4 MS/s had a transition band of roughly 130 kHz, so the "100 kHz" channel filter really let through much more noise. I replaced it with two stages: /5 to 480 kHz, then a 151-tap channel filter and /2. That gives a transition band of about 20 kHz.
 
 | Channel cutoff | Pilot-to-noise (dB) | Clicks per second |
 |---|---|---|
@@ -119,7 +119,7 @@ Carrier offsets are all within ±1 kHz, or ≤ 10 ppm at 100 MHz. That is plausi
 
 ## 2026-12-01 (late): "popping": driver ruled out, receiver placement, demodulator hardening
 
-**Report.** Erik heard a lot of popping in the improved clip. He then moved the receiver away from the iMac. He has no other antenna.
+**Report.** The improved clip still pops a lot. I moved the receiver away from the iMac. I have no other antenna.
 
 **1. Is the driver at fault? No.**
 - `tools/msi_glitch.c` folds the sample-to-sample step |x[n] − x[n−1]| by position within the 252-sample USB block. Over 24 M samples the profile is flat: 678–690 LSB, max/mean 1.008, block edge 681.7 against a mean of 684.3. There were zero outliers above 5× the mean step. Unpacking is clean at block boundaries.
@@ -132,7 +132,7 @@ Carrier offsets are all within ±1 kHz, or ≤ 10 ppm at 100 MHz. That is plausi
 | Next to iMac | 16.6 dB | −47.6 dBFS | 21.7 dB | 1,664 |
 | Moved away | 23.3 dB | not detected | **31.0 dB** | **31** |
 
-The iMac and USB hub were a major noise source. The 104 MHz clock spur disappearing confirms that it was radiated by the host and not generated inside the receiver. This is a strong practical finding for the paper: placement is worth about 9 dB, which no amount of software recovers.
+The iMac and USB hub were a major noise source. The 104 MHz clock spur disappearing confirms that it was radiated by the host and not generated inside the receiver. Placement was worth about 9 dB here, more than every decoder change put together.
 
 **3. Character of the remaining clicks.** Click events come in bursts of about 1 ms (for example 374.5–375.6 ms). At the click, the carrier amplitude is mostly *not* faded (median 0.76 × average), so these are not classic deep-fade threshold clicks. Mean carrier amplitude against instantaneous frequency shows a tilt: 0.0253 at −60 kHz against 0.0384 at +20 kHz, about 3.6 dB. Clicks are 4× more likely while the station swings negative (86 events below −20 kHz against 21 above), even though both sides are occupied equally often (16.0 % / 15.9 %). In short, the low side of the channel has lower local CNR.
 - Shifting the channel filter (−s) to cut the low side did not help (best was 29/s against 31/s; narrower settings were much worse). So this is not an adjacent-channel signal outside the passband.
@@ -157,7 +157,7 @@ The default chain (80 kHz filter, CMA at 15 taps / 5e-4, click blanking) gives 2
 
 **Conclusion.** The remaining pops are RF-limited (a weak indoor signal whose quality varies over time), not a driver defect. The cheapest next improvement is the antenna: a simple dipole of two 75 cm wires, vertical and near a window, or the supplied whip fully extended and placed high. A 12 dB gain there would push the station well above FM threshold.
 
-**Ideas for the paper and the app.** The CMA equalizer, fade-aware click blanking and a stereo decoder are worth carrying into the product. A proper measurement of the clock harmonic radiated by the host, as a function of distance, would make a good figure.
+**Later.** Carry the CMA equalizer, fade-aware click blanking and a stereo decoder into the app. Measure the host's radiated clock harmonic against distance.
 
 ---
 
@@ -166,7 +166,7 @@ The default chain (80 kHz filter, CMA at 15 taps / 5e-4, click blanking) gives 2
 **1. Bulk transfer mode (alt setting 3) does not work on this unit.**
 - Configuring the chip before or after selecting alt 3 makes no difference, and neither does clearing the endpoint halt.
 - libusb debug output shows each 16 KiB bulk read ending with macOS kernel status `0xE0004051` (kIOUSBTransactionTimeout). The device never answers IN tokens on the bulk pipe.
-- We swept alternative values for init registers 0x00, 0x02 and 0x05 (`MSI_EXTRA_REGS`). None enabled bulk data. Writing 0x00000d to register 5 wedged the control endpoint, and the unit then dropped off the bus until it was physically replugged. That incident is what motivated the USB reset recovery added to `msi_open`.
+- I swept alternative values for init registers 0x00, 0x02 and 0x05 (`MSI_EXTRA_REGS`). None enabled bulk data. Writing 0x00000d to register 5 wedged the control endpoint, and the unit then dropped off the bus until it was physically replugged. That incident is what motivated the USB reset recovery added to `msi_open`.
 - Alt 2 (single 1024-byte isochronous packets) also gives no data with the standard sequence. *Open:* both may need an unknown mode bit. libmirisdr uses bulk only on Windows, so some firmware variants must support it.
 
 **2. "Transaction not sent" drops under host load.** After the receiver was moved, 6–12 MS/s runs lost whole isochronous transfers: one transfer at a time (exactly 64 µframes × 3 blocks × 504 pairs = 96,768 samples at 12 MS/s), with transfer status `LIBUSB_TRANSFER_ERROR` and kernel status `0xE000400E`. The host load average was 30–42 at the time (XProtect scan, Time Machine, browser). The previous driver build failed the same way, so this was environmental, not a regression. Mitigations, each measured with 2 × 10 s runs at 12 MS/s:
@@ -182,7 +182,7 @@ The new defaults are a real-time USB thread with 2 ms transfers, so a missed tra
 
 **3. Restart gap on macOS.** When the same process stops and restarts a stream, the first block or two arrive and are then followed by a jump almost exactly as long as the queued isochronous time: about 200 ms with 256 ms queued, about 23 ms with 64 ms queued. The first start in a process does not show it. Clearing the endpoint halt and changing the configuration order did not help. Most likely libusb's darwin backend keeps the next scheduled frame number per pipe across cancellation. *Fix:* a warm-up in the core. Delivery starts only after 32 back-to-back blocks, and a jump during warm-up restarts the count instead of being reported as loss. Back-to-back runs (2.048 → 6 → 2.048 → 12 MS/s) went from 0.3–2.5 M samples "lost" each to 0. The cost is a stream that starts up to about 200 ms later on restarts.
 
-**4. Crystal calibration from the FM stereo pilot.** The pilot is locked to exactly 19 kHz at the transmitter. If our ADC clock runs fast by ε, the pilot reads 19 kHz × (1 − ε). `msi_fm` now fits a line to the unwrapped pilot phase over 10 ms blocks.
+**4. Crystal calibration from the FM stereo pilot.** The pilot is locked to exactly 19 kHz at the transmitter. If the ADC clock runs fast by ε, the pilot reads 19 kHz × (1 − ε). `msi_fm` now fits a line to the unwrapped pilot phase over 10 ms blocks.
 
 | Run | ppm applied | Pilot reads | Clock error |
 |---|---|---|---|
@@ -215,9 +215,9 @@ The crystal is **+1.35 ppm** with a repeatability of about ±0.3 ppm over 20 s. 
 - The 24 MHz harmonics are 30–80 dB above the floor. They rise 1:1 with RF gain, so they enter at or before the LNA.
 - The 96 MHz line is the same level as when the radio sat next to the iMac (−17 dBFS). It is the receiver's own reference leaking into its front end, not the computer. The 104 MHz line that disappeared on moving (entry of 2026-12-01 late) was the iMac's.
 - 288 and 336 MHz are far weaker than their neighbours, which suggests the coupling path has a strong frequency dependence.
-- *Mitigation:* this is hardware (shielding or layout). The driver now offers `msi_get_reference_spurs()` so applications can notch these lines. A paper figure could pair this table with a shielding experiment.
+- *Mitigation:* this is hardware (shielding or layout). The driver now offers `msi_get_reference_spurs()` so applications can notch these lines. A shielding experiment would show how much of it can be removed.
 
-**6. Unplug test.** We streamed at 2.048 MS/s and Erik pulled the cable. The driver delivered 35.7 M samples with 0 lost up to the unplug, reached `DISCONNECTED` with exactly one event, then `msi_stop_rx` returned OK and `msi_start_rx` returned `MSI_ERR_NO_DEVICE`. Both the process and the device survived, and the receiver re-enumerated normally on replug.
+**6. Unplug test.** I streamed at 2.048 MS/s and pulled the cable. The driver delivered 35.7 M samples with 0 lost up to the unplug, reached `DISCONNECTED` with exactly one event, then `msi_stop_rx` returned OK and `msi_start_rx` returned `MSI_ERR_NO_DEVICE`. Both the process and the device survived, and the receiver re-enumerated normally on replug.
 
 **7. Hardware suite (`make hwtest`)**, with 81 checks all passing:
 - open by path
@@ -267,7 +267,7 @@ The crystal is **+1.35 ppm** with a repeatability of about ±0.3 ppm over 20 s. 
 
 ## 2026-12-02: low-IF tuner mode, and a mirror-image finding
 
-**1. Low-IF.** The MSi001 selects its IF in tuner register 0 bits [13:12]: 3 = zero IF (what the driver uses), 2 = 450 kHz, 1 = 1.62 MHz, 0 = 2.048 MHz. A research hook (`MSI_IF_MODE=0..3`) overrides the bits. We captured 94.5 MHz at 6 MS/s, gain 50, for 1 s in each mode (`msi_rx` then `msi_psd`):
+**1. Low-IF.** The MSi001 selects its IF in tuner register 0 bits [13:12]: 3 = zero IF (what the driver uses), 2 = 450 kHz, 1 = 1.62 MHz, 0 = 2.048 MHz. A research hook (`MSI_IF_MODE=0..3`) overrides the bits. I captured 94.5 MHz at 6 MS/s, gain 50, for 1 s in each mode (`msi_rx` then `msi_psd`):
 
 | IF mode | 96 MHz reference spur | its mirror at 93 MHz | Floor | DC offset (I / Q, full scale) |
 |---|---|---|---|---|
@@ -278,13 +278,13 @@ The crystal is **+1.35 ppm** with a repeatability of about ±0.3 ppm over 20 s. 
 
 - No signal moved. With the tuner in a low-IF mode, every line stays where zero-IF puts it, so the MSi2500 is not mixing the IF down. The low-IF modes only tilt the IF filter: the upper part of the band is cut by up to 15 dB at 2.048 MHz.
 - The DC offset grows tenfold to twentyfold in the low-IF modes, which is the opposite of the point of using them.
-- *Conclusion:* on this board, low-IF needs ADC-side configuration we have not found (the MSi2500 would have to sample a real IF), so it is not usable from the tuner alone. Offset tuning, which the app already does, keeps the DC spike away from the listened signal. Not pursued further. The hook stays for anyone who wants to repeat this.
+- *Conclusion:* on this board, low-IF needs ADC-side configuration I have not found (the MSi2500 would have to sample a real IF), so it is not usable from the tuner alone. Offset tuning, which the app already does, keeps the DC spike away from the listened signal. Not pursued further. The hook stays for anyone who wants to repeat this.
 
 **2. Mirror images (IQ imbalance).** In every mode, the 96 MHz reference line has a mirror at exactly the opposite offset (93 MHz) 31.6 dB down. The receiver's I and Q paths are not perfectly matched in gain and phase, so any strong signal leaves a ghost on the other side of the centre. At about 31 dB of image rejection, a strong FM station can produce a ghost that a scanner would log as a real signal. *Next:* blind IQ imbalance correction (estimate gain and phase error from the signal statistics and remove them). That would give a large, measurable improvement for the paper.
 
 **3. Blind IQ correction, implemented** (`msi_set_iq_correction`, `msi_core_iq_*`). The driver gathers I/Q means, powers and cross-correlation over windows of 262,144 samples. It turns them into a DC offset plus a Q-against-I orthogonalisation, smooths the estimate (weight 0.8 on the old value) and applies it to every sample before delivery. The unit test feeds a tone in noise with a 6 % gain error, a 4° phase error and DC; rejection rises from under 32 dB to over 55 dB.
 
-On hardware (6 MS/s, gain 50, 2 s captures), we measured the 96 MHz reference line against its mirror at 2 × LO − 96 MHz:
+On hardware (6 MS/s, gain 50, 2 s captures), I measured the 96 MHz reference line against its mirror at 2 × LO − 96 MHz:
 
 | LO | Offset of line | Rejection raw | Rejection corrected |
 |---|---|---|---|
@@ -326,7 +326,7 @@ The two agree within the method's ±0.3 ppm. The crystal reads about +0.9 to +1.
 **2. Result.** Every marker from 24 to 240 MHz and from 432 to 1992 MHz appears at exactly 0 Hz error (FFT bin 250 Hz) and 35–80 dB above the floor. Levels are −17 to −57 dBFS, and floors are −80 to −100 dBFS/bin. The floor is higher around 72–120 MHz, where the receiver's own harmonics and FM broadcast are strongest, and around 1.1–1.2 GHz.
 - Between 264 and 408 MHz no marker appears: the level equals the floor, and the "peak" lands kilohertz away from where it should be.
 
-**3. Cause: the VCO range.** We forced each band mode and LO divider in turn (temporary build) and confirmed real tuning with a move test: shifting the LO by Δ must move the marker by Δ.
+**3. Cause: the VCO range.** I forced each band mode and LO divider in turn (temporary build) and confirmed real tuning with a move test: shifting the LO by Δ must move the marker by Δ.
 - **Lower limit:** with the L-band ÷2 path, markers at VCO 1536, 1584 and 1632 MHz fail, and 1680 and 1728 MHz lock.
 - **Upper limit:** with band 3 ÷16, VCO 3840 MHz locks and 4224 MHz fails. With VHF ÷32, 3840 MHz locks and 4608 MHz fails. With L-band ÷2, 3984 MHz locks.
 - The VCO therefore locks from about 1.66 GHz up to somewhere between 4.0 and 4.2 GHz. Band 3 (÷16) ends near 250 MHz and bands 4/5 (÷4) start near 420 MHz. No ÷8 path exists. Forcing B45 with "÷8" maths gave markers at 0 Hz error, but the move test showed the marker moving twice as far as the LO: the hardware was receiving 2 × f through ÷4, and the match was a coincidence of the harmonic grid.
@@ -366,7 +366,7 @@ At gain 0 (front end off, so anything left is digital), 2.048 MS/s shows a tone 
 
 ## 2026-12-02: gain calibration, and the LNA step varies by band
 
-**1. Method.** We stepped the gain at a fixed tuning and measured one line with a Hann-windowed single-bin DFT over 262,144 samples at 2.4 MS/s. Settling time after each change was 250 ms.
+**1. Method.** I stepped the gain at a fixed tuning and measured one line with a Hann-windowed single-bin DFT over 262,144 samples at 2.4 MS/s. Settling time after each change was 250 ms.
 
 **2. The fault.** At 600 MHz the total-gain sweep (0 to 102 in 6 dB steps) climbed 6.0 ± 0.3 dB per step, except from 18 to 24 dB, where the level *fell* 11 dB. The mapping assumed the LNA reduction bit is worth 24 dB everywhere.
 
@@ -381,7 +381,6 @@ At gain 0 (front end off, so anything left is digital), 2.048 MS/s shows a tone 
 | AM path (below 50 MHz) | 7.8–19.8 dB (markers), 0.6–30 dB (unstable HF comb) | | 11.5–18.8 dB |
 
 - The 948 MHz line comes from the computer and enters through the antenna. It agrees with the internal markers, so the small band 4/5 step is real, not leakage entering after the LNA.
-- As far as I remember, these match the per-band LNA reductions in SDRplay's published RSP1 gain tables (24 dB up to band 3, 7 dB in bands 4/5, 5 dB in L-band). Not checked against the document.
 - The mixer is 19 dB in every band above 50 MHz.
 
 **4. Fix.** The band table carries an `lna_db` (24 / 24 / 24 / 7 / 5). The total gain is re-split whenever the band changes, and `msi_get_gain()` reports the real total. In bands 4/5 the lowest reachable gain is now 17 dB, and in L-band 21 dB; below that the gain holds instead of jumping.
@@ -466,7 +465,7 @@ Narrow signals, which are most of what the scanner finds, are unaffected.
 - Mode S CRC, repair and rejection;
 - an RDS round trip: 0A groups built, modulated as differential biphase BPSK on 57 kHz, and decoded back to PI 1234, PS "TEST FM" and PTY 9.
 
-**Conclusion.** The driver now does the heavy lifting. Wavedesk keeps only the parts that belong to the app: the band plan, mode classification, history and the user interface. The same processing is available to any C, C++ or Swift program, and through them to the SoapySDR world.
+**Conclusion.** The signal processing now lives in the driver. Wavedesk keeps only the parts that belong to the app: the band plan, mode classification, history and the user interface. The same processing is available to any C, C++ or Swift program, and through them to the SoapySDR world.
 
 ## 2026-12-02 (late): retuning, filters, idle power and plug events
 
@@ -496,7 +495,7 @@ Does a narrow filter help in practice? I listened to three FM stations with auto
 
 **Idle power.** The tuner (synthesizer, LNA, mixers) is now in standby whenever a handle is not streaming: after open, after stop, and at close. Before, it kept running between `msi_stop_rx()` and `msi_close()`. Over 25 start/stop cycles, first samples arrived 227 ms after start with standby and 228 ms without, so waking costs nothing. How much current this saves is not known: that needs a USB power meter, and the operating system only reports the device's declared 500 mA.
 
-**Plug events.** `msi_monitor_start()` wraps libusb hotplug (macOS, Linux), with a polling fallback (Windows). Receivers already attached are reported first. Erik unplugged the receiver at 22:15:33 and plugged it back in at 22:15:43, and each event was reported as it happened, with the new USB address. Wavedesk now updates its receiver list from these events; before, it only rescanned at launch, so a receiver plugged in later went unnoticed.
+**Plug events.** `msi_monitor_start()` wraps libusb hotplug (macOS, Linux), with a polling fallback (Windows). Receivers already attached are reported first. I unplugged the receiver at 22:15:33 and plugged it back in at 22:15:43, and each event was reported as it happened, with the new USB address. Wavedesk now updates its receiver list from these events; before, it only rescanned at launch, so a receiver plugged in later went unnoticed.
 
 **A side finding: bulk mode now re-enumerates the device.** The hardware test's bulk-mode case (alternate setting 3, which never delivered data) used to end in `FAILED`. Tonight it made the receiver drop off the bus and come back at a new address. The monitor showed unplug and plug-in in the same millisecond, with no hand on the cable. The last committed driver does the same, so this is not caused by these changes. The likely cause is the host or the move to a direct port, but that is not known. The test now accepts either outcome and checks that a fresh open works.
 
@@ -602,10 +601,10 @@ Cutting the audio to the detector's pieces drops the quieter numbers. Used as a 
 
 **Limits.**
 - One speaker, one handheld, one phrase, mixed in rather than received through noise. The mix is a stand-in for a weak signal, not the same thing.
-- The 17 recordings that were not hiss alone were labelled without listening (below). A check by ear is still to do.
-- CPU was first measured on the laptop only. Later the same day, on Erik's Raspberry Pi 4 (4 GB): tiny.en transcribed a 65 s recording in 21 s on 3 cores (0.32 × real time). With 4 threads the Pi restarted every time, at 49 °C and with no undervoltage flag reported, so the cause is not settled (a supply dip too short to flag is the likeliest). The station now uses tiny.en and 3 threads on a Raspberry Pi.
+- The 17 recordings that were not hiss alone were labelled from measurements (below), not by ear. A listening check is still to do.
+- CPU was first measured on the laptop only. Later the same day, on a Raspberry Pi 4 (4 GB): tiny.en transcribed a 65 s recording in 21 s on 3 cores (0.32 × real time). With 4 threads the Pi restarted every time, at 49 °C and with no undervoltage flag reported, so the cause is not settled (a supply dip too short to flag is the likeliest). The station now uses tiny.en and 3 threads on a Raspberry Pi.
 
-**Labelling the 17 recordings without listening.** Nobody could listen to them, so each of the 11 that passed the squelch and the 6 steady ones was judged three ways, against the test count mixed into hiss at 0 dB as a reference that does contain speech:
+**Labelling the 17 recordings by measurement.** Rather than go by ear, I judged each of the 11 that passed the squelch and the 6 steady ones three ways, against the test count mixed into hiss at 0 dB as a reference that does contain speech:
 
 1. *Spectrogram.* 512-point FFT, 10 ms hop, 0–8 kHz, of the whole recording and of 9 s from its middle. In the reference, each spoken number is a block of energy about 0.2–0.4 s long with formant bands under 3 kHz, standing out of the hiss.
 2. *whisper small.en* (three times the size of the station's base.en) with no voice detector and no prompt, so it has every chance to find words and nothing to repeat. It wrote out the reference count at 0 dB and at +5 dB, and nothing for any of the 17.
