@@ -2,7 +2,7 @@
 
 This project uses [semantic versioning](https://semver.org). The public API is the contents of `include/msi2500.h` and `include/msi2500_dsp.h`.
 
-## Unreleased
+## 1.0.2 (2026-12-07)
 
 ### Added
 - `msi_rx -D <factor>` low-pass filters and decimates by a whole number before writing, for output rates below the receiver's 1.3 MS/s minimum. Suggested in [#2](https://github.com/ErikThiart/waveglass-core/issues/2).
