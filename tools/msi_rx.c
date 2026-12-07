@@ -8,6 +8,7 @@
  * layout GNU Radio, inspectrum and SDR++ read as complex int16.
  */
 #include "msi2500.h"
+#include "msi2500_dsp.h"
 
 #include <signal.h>
 #include <stdio.h>
@@ -25,11 +26,16 @@ struct cap {
     uint64_t got;
     double   power_acc; /* mean |x|^2 over everything captured */
     int16_t  peak;
+    /* integer decimation (-D): low-pass then keep every decim-th sample */
+    int      decim, ntaps, phase;
+    float   *taps, *hist;   /* hist holds 2 * ntaps complex samples (I,Q interleaved) */
+    int      hpos;
+    int16_t *out;           /* one callback's worth of decimated output */
+    size_t   out_cap;
 };
 
-static void on_samples(const int16_t *iq, size_t n, void *vctx)
+static void emit(struct cap *c, const int16_t *iq, size_t n)
 {
-    struct cap *c = vctx;
     if (c->want && c->got >= c->want)
         return;
     if (c->want && c->got + n > c->want)
@@ -48,6 +54,46 @@ static void on_samples(const int16_t *iq, size_t n, void *vctx)
         stop_flag = 1;
 }
 
+static int16_t to_i16(float v)
+{
+    v = v < 0 ? v - 0.5f : v + 0.5f;
+    return (int16_t)(v > 32767.f ? 32767.f : v < -32768.f ? -32768.f : v);
+}
+
+static void on_samples(const int16_t *iq, size_t n, void *vctx)
+{
+    struct cap *c = vctx;
+    if (c->decim <= 1) { emit(c, iq, n); return; }
+
+    size_t need = n / (size_t)c->decim + 1;
+    if (need > c->out_cap) {
+        int16_t *p = realloc(c->out, need * 2 * sizeof *p);
+        if (!p) { stop_flag = 1; return; }
+        c->out = p;
+        c->out_cap = need;
+    }
+    size_t m = 0;
+    for (size_t i = 0; i < n; i++) {
+        /* each sample goes in twice, ntaps apart, so the newest ntaps are always contiguous */
+        float vi = iq[2 * i], vq = iq[2 * i + 1];
+        c->hist[2 * c->hpos]     = c->hist[2 * (c->hpos + c->ntaps)]     = vi;
+        c->hist[2 * c->hpos + 1] = c->hist[2 * (c->hpos + c->ntaps) + 1] = vq;
+        if (++c->hpos == c->ntaps) c->hpos = 0;
+        if (++c->phase < c->decim) continue;
+        c->phase = 0;
+        const float *x = c->hist + 2 * c->hpos;   /* oldest first */
+        float ai = 0, aq = 0;
+        for (int k = 0; k < c->ntaps; k++) {
+            ai += x[2 * k] * c->taps[k];
+            aq += x[2 * k + 1] * c->taps[k];
+        }
+        c->out[2 * m]     = to_i16(ai);
+        c->out[2 * m + 1] = to_i16(aq);
+        m++;
+    }
+    emit(c, c->out, m);
+}
+
 static void usage(const char *p)
 {
     fprintf(stderr,
@@ -58,7 +104,9 @@ static void usage(const char *p)
         "  -g <dB>      gain 0..102 (default 50)\n"
         "  -w <Hz>      IF bandwidth, 0 = auto (default 0)\n"
         "  -F <bits>    wire format 8|10|12|14, 0 = auto (default 0)\n"
-        "  -n <count>   complex samples to capture (default 2*rate)\n"
+        "  -D <factor>  decimate by this whole number before writing, for output\n"
+        "               rates below the receiver's 1.3 MS/s minimum (default 1)\n"
+        "  -n <count>   complex samples to write, after -D (default 2 s)\n"
         "  -o <file>    output file, '-' for stdout, omit to just measure\n"
         "  -p <ppm>     crystal correction in ppm (default 0)\n"
         "  -I           DC and IQ-imbalance correction\n"
@@ -72,11 +120,11 @@ static void usage(const char *p)
 int main(int argc, char **argv)
 {
     double freq = 100e6, rate = 2.4e6, bw = 0, count = -1, ppm = 0;
-    int gain = 50, bits = 0, bulk = 0, idx = 0, iqc = 0, agc = 0;
+    int gain = 50, bits = 0, bulk = 0, idx = 0, iqc = 0, agc = 0, decim = 1;
     const char *outpath = NULL, *path = NULL;
     int opt;
 
-    while ((opt = getopt(argc, argv, "f:s:g:w:F:n:o:Bd:P:p:IAlVh")) != -1) {
+    while ((opt = getopt(argc, argv, "f:s:g:w:F:n:o:Bd:D:P:p:IAlVh")) != -1) {
         switch (opt) {
         case 'f': freq  = atof(optarg); break;
         case 's': rate  = atof(optarg); break;
@@ -89,6 +137,7 @@ int main(int argc, char **argv)
         case 'I': iqc = 1; break;
         case 'A': agc = 1; break;
         case 'd': idx = atoi(optarg); break;
+        case 'D': decim = atoi(optarg); break;
         case 'P': path = optarg; break;
         case 'p': ppm = atof(optarg); break;
         case 'V': printf("libmsi2500 %s\n", msi_version()); return 0;
@@ -105,7 +154,8 @@ int main(int argc, char **argv)
         default:  usage(argv[0]); return 1;
         }
     }
-    if (count < 0) count = 2 * rate;
+    if (decim < 1 || decim > 256) { fprintf(stderr, "-D must be 1 to 256\n"); return 1; }
+    if (count < 0) count = 2 * rate / decim;
 
     msi_dev *dev;
     int r = path ? msi_open_path(&dev, path) : msi_open(&dev, (unsigned)idx);
@@ -136,6 +186,17 @@ int main(int argc, char **argv)
 
     struct cap c = { 0 };
     c.want = (uint64_t)count;
+    if (decim > 1) {
+        /* -6 dB at 80 % of the output's Nyquist frequency; with 32 taps per step
+           of decimation, anything that would fold back is over 50 dB down
+           (2 MS/s by 4: flat to 150 kHz, -6 dB at 200 kHz, -57 dB at 300 kHz) */
+        c.decim = decim;
+        c.ntaps = 32 * decim + 1;
+        c.taps  = malloc((size_t)c.ntaps * sizeof *c.taps);
+        c.hist  = calloc(4 * (size_t)c.ntaps, sizeof *c.hist);
+        if (!c.taps || !c.hist) { fprintf(stderr, "out of memory\n"); msi_close(dev); return 1; }
+        msid_lowpass(c.taps, c.ntaps, 0.4 * rate / decim, rate);
+    }
     if (outpath) {
         c.fp = strcmp(outpath, "-") ? fopen(outpath, "wb") : stdout;
         if (!c.fp) { perror(outpath); msi_close(dev); return 1; }
@@ -156,6 +217,9 @@ int main(int argc, char **argv)
             freq / 1e6, msi_get_actual_frequency(dev) / 1e6, rate / 1e6, msi_get_actual_sample_rate(dev) / 1e6,
             fmt_bits[msi_get_format(dev)], bulk ? "bulk" : "isoc",
             msi_get_bandwidth(dev) / 1e6, msi_get_gain(dev), msi_get_ppm(dev));
+    if (decim > 1)
+        fprintf(stderr, "    decimating by %d to %.3f MS/s (%d taps)\n",
+                decim, msi_get_actual_sample_rate(dev) / decim / 1e6, c.ntaps);
 
     /* the library's watchdog restarts stalled streams; stop if it gives up or the device goes */
     while (!stop_flag) {
@@ -184,6 +248,7 @@ int main(int argc, char **argv)
         c.peak > 0 ? 20 * __builtin_log10(c.peak / 32768.0) : -999.0);
 
     if (c.fp && c.fp != stdout) fclose(c.fp);
+    free(c.taps); free(c.hist); free(c.out);
     msi_close(dev);
     return 0;
 }
