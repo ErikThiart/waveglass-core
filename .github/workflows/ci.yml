@@ -186,6 +186,7 @@ jobs:
     needs: [universal, deb]
     permissions:
       contents: write
+      actions: write   # to start the apt repository update
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v5
@@ -203,3 +204,7 @@ jobs:
         run: |
           notes=$(awk -v v="${GITHUB_REF_NAME#v}" '$0 ~ "^## " v {f=1; next} /^## / {f=0} f' CHANGELOG.md)
           gh release create "$GITHUB_REF_NAME" dist/* --title "libmsi2500 ${GITHUB_REF_NAME#v}" --notes "$notes"
+      - name: Update the apt repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run apt.yml --repo "$GITHUB_REPOSITORY" --ref main

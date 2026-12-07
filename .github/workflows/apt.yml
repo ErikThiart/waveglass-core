@@ -1,0 +1,50 @@
+# The apt repository at https://erikthiart.github.io/waveglass-core/apt: every release's
+# .deb packages, signed with the APT_SIGNING_KEY secret. The release job in ci.yml starts
+# it after each release; it can also be run by hand.
+name: apt repository
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and sign
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Every release's packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p site/apt/pool/main
+          for t in $(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName'); do
+            gh release download "$t" --repo "$GITHUB_REPOSITORY" --pattern '*.deb' --dir site/apt/pool/main --skip-existing || true
+          done
+      - name: Index and sign
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: packaging/apt/build-repo.sh site/apt
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  deploy:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}apt/
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

@@ -15,11 +15,18 @@ macOS, with [Homebrew](https://brew.sh):
 brew install ErikThiart/sdr/msi2500-sdr
 ```
 
-Debian, Ubuntu and Raspberry Pi OS: download the two `.deb` files for your architecture (`amd64` or `arm64`) from the [latest release](https://github.com/ErikThiart/waveglass-core/releases/latest), then:
+`brew upgrade` brings it up to date when there is a new release.
+
+Debian, Ubuntu and Raspberry Pi OS (64-bit), from the Waveglass apt repository, so that `apt upgrade` keeps it up to date:
 
 ```bash
-sudo apt install ./msi2500-sdr_*.deb ./soapysdr-module-msi2500_*.deb
+curl -fsSL https://erikthiart.github.io/waveglass-core/apt/waveglass.gpg | sudo tee /usr/share/keyrings/waveglass.gpg >/dev/null
+echo "deb [signed-by=/usr/share/keyrings/waveglass.gpg] https://erikthiart.github.io/waveglass-core/apt stable main" | sudo tee /etc/apt/sources.list.d/waveglass.list
+sudo apt update
+sudo apt install msi2500-sdr soapysdr-module-msi2500
 ```
+
+The packages are also attached to every [release](https://github.com/ErikThiart/waveglass-core/releases/latest), for `sudo apt install ./msi2500-sdr_*.deb ./soapysdr-module-msi2500_*.deb`.
 
 On Linux, unplug the receiver and plug it back in once after installing.
 
