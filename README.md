@@ -58,6 +58,20 @@ msi_fm -o 300e3 fm.cs16 fm.wav
 
 Replace 104.6e6 with 300 kHz below a station you can receive.
 
+The receiver can't sample slower than 1.3 MS/s. For a narrower output, sample at a multiple of the rate you want and let `msi_rx` filter and decimate: `-s 2e6 -D 4` writes 500 kS/s.
+
+### More than one receiver
+
+Many clones report serial number 0, so the serial can't tell them apart, and the device index (`-d`) follows the order USB enumerates them, which is not always the order they were plugged in. Pick a receiver by its USB path instead. `msi_rx -l` lists the paths:
+
+```
+2 device(s)
+  [0] path 1-2          bus 1 address 5  1df7:2500
+  [1] path 1-1          bus 1 address 4  1df7:2500
+```
+
+A path names the bus and port chain, so it stays the same across reboots as long as each receiver stays in the same port. Use it with `-P`, for example `msi_rx -P 1-1 ...`. In code, the same path goes to `msi_open_path()`.
+
 ## Hardware
 
 Any receiver that shows up as USB `1df7:2500` should work; `msi_info` says whether yours does. The later SDRplay models (RSP1A, RSP2, RSPdx and newer) use different chips and are not supported.
