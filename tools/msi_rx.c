@@ -10,6 +10,7 @@
 #include "msi2500.h"
 #include "msi2500_dsp.h"
 
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -30,8 +31,18 @@ struct cap {
     int      decim, ntaps, phase;
     float   *taps, *hist;   /* hist holds 2 * ntaps complex samples (I,Q interleaved) */
     int      hpos;
-    int16_t *out;           /* one callback's worth of decimated output */
+    int16_t *out;           /* one chunk's worth of decimated output */
     size_t   out_cap;
+    /* The receive callback runs on the library's USB thread and must return
+       quickly, so it only copies into this ring; a writer thread filters and
+       writes. ring_head and ring_tail count complex samples ever put in and
+       taken out. */
+    int16_t        *ring;
+    size_t          ring_cap;
+    uint64_t        ring_head, ring_tail, overflow;
+    int             done;
+    pthread_mutex_t mu;
+    pthread_cond_t  cv;
 };
 
 static void emit(struct cap *c, const int16_t *iq, size_t n)
@@ -60,9 +71,8 @@ static int16_t to_i16(float v)
     return (int16_t)(v > 32767.f ? 32767.f : v < -32768.f ? -32768.f : v);
 }
 
-static void on_samples(const int16_t *iq, size_t n, void *vctx)
+static void process(struct cap *c, const int16_t *iq, size_t n)
 {
-    struct cap *c = vctx;
     if (c->decim <= 1) { emit(c, iq, n); return; }
 
     size_t need = n / (size_t)c->decim + 1;
@@ -92,6 +102,45 @@ static void on_samples(const int16_t *iq, size_t n, void *vctx)
         m++;
     }
     emit(c, c->out, m);
+}
+
+/* USB thread: copy into the ring and return. If the writer has fallen a whole
+   ring behind, the samples that don't fit are counted and dropped. */
+static void on_samples(const int16_t *iq, size_t n, void *vctx)
+{
+    struct cap *c = vctx;
+    pthread_mutex_lock(&c->mu);
+    size_t room = c->ring_cap - (size_t)(c->ring_head - c->ring_tail);
+    if (n > room) { c->overflow += n - room; n = room; }
+    size_t at = (size_t)(c->ring_head % c->ring_cap);
+    size_t first = n < c->ring_cap - at ? n : c->ring_cap - at;
+    memcpy(c->ring + 2 * at, iq, first * 2 * sizeof *iq);
+    memcpy(c->ring, iq + 2 * first, (n - first) * 2 * sizeof *iq);
+    c->ring_head += n;
+    pthread_cond_signal(&c->cv);
+    pthread_mutex_unlock(&c->mu);
+}
+
+static void *writer(void *vctx)
+{
+    struct cap *c = vctx;
+    pthread_mutex_lock(&c->mu);
+    for (;;) {
+        while (c->ring_head == c->ring_tail && !c->done)
+            pthread_cond_wait(&c->cv, &c->mu);
+        if (c->ring_head == c->ring_tail)
+            break;
+        size_t at = (size_t)(c->ring_tail % c->ring_cap);
+        size_t n = (size_t)(c->ring_head - c->ring_tail);
+        if (n > c->ring_cap - at) n = c->ring_cap - at;
+        if (n > 65536) n = 65536;
+        pthread_mutex_unlock(&c->mu);
+        process(c, c->ring + 2 * at, n);   /* the callback never writes into [tail, head) */
+        pthread_mutex_lock(&c->mu);
+        c->ring_tail += n;
+    }
+    pthread_mutex_unlock(&c->mu);
+    return NULL;
 }
 
 static void usage(const char *p)
@@ -197,12 +246,21 @@ int main(int argc, char **argv)
         if (!c.taps || !c.hist) { fprintf(stderr, "out of memory\n"); msi_close(dev); return 1; }
         msid_lowpass(c.taps, c.ntaps, 0.4 * rate / decim, rate);
     }
+    /* one second of samples, at least 1M, between the USB thread and the writer */
+    c.ring_cap = rate > (1 << 20) ? (size_t)rate : (size_t)1 << 20;
+    c.ring = malloc(c.ring_cap * 2 * sizeof *c.ring);
+    if (!c.ring) { fprintf(stderr, "out of memory\n"); msi_close(dev); return 1; }
+    pthread_mutex_init(&c.mu, NULL);
+    pthread_cond_init(&c.cv, NULL);
     if (outpath) {
         c.fp = strcmp(outpath, "-") ? fopen(outpath, "wb") : stdout;
         if (!c.fp) { perror(outpath); msi_close(dev); return 1; }
     }
 
     signal(SIGINT, on_sigint);
+
+    pthread_t wt;
+    if (pthread_create(&wt, NULL, writer, &c)) { fprintf(stderr, "cannot start writer thread\n"); msi_close(dev); return 1; }
 
     struct timespec t0, t1;
     clock_gettime(CLOCK_MONOTONIC, &t0);
@@ -230,6 +288,11 @@ int main(int argc, char **argv)
     }
     clock_gettime(CLOCK_MONOTONIC, &t1);
     msi_stop_rx(dev);
+    pthread_mutex_lock(&c.mu);
+    c.done = 1;
+    pthread_cond_signal(&c.cv);
+    pthread_mutex_unlock(&c.mu);
+    pthread_join(wt, NULL);
 
     double secs = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
     msi_stats_t st;
@@ -246,9 +309,14 @@ int main(int argc, char **argv)
         (unsigned long long)st.stale_blocks, (unsigned long long)st.stalls, (unsigned long long)st.restarts,
         mean_p > 0 ? 10 * __builtin_log10(mean_p / (32768.0 * 32768.0)) : -999.0,
         c.peak > 0 ? 20 * __builtin_log10(c.peak / 32768.0) : -999.0);
+    if (c.overflow)
+        fprintf(stderr, "      dropped %llu samples because the output could not keep up\n",
+                (unsigned long long)c.overflow);
 
     if (c.fp && c.fp != stdout) fclose(c.fp);
-    free(c.taps); free(c.hist); free(c.out);
+    free(c.taps); free(c.hist); free(c.out); free(c.ring);
+    pthread_mutex_destroy(&c.mu);
+    pthread_cond_destroy(&c.cv);
     msi_close(dev);
     return 0;
 }

@@ -2,6 +2,11 @@
 
 This project uses [semantic versioning](https://semver.org). The public API is the contents of `include/msi2500.h` and `include/msi2500_dsp.h`.
 
+## 1.0.3 (2026-12-08)
+
+### Fixed
+- `msi_rx` no longer filters or writes on the library's USB thread. With `-D`, the filter ran inside the receive callback and delayed the USB transfers, so two receivers at 2 MS/s with `-D 4` lost more than ten times as many samples as without it. The callback now only copies samples into a one-second buffer, and a separate thread filters and writes them. Writing to a slow pipe no longer holds up the USB thread either. If the output falls a whole second behind, `msi_rx` drops samples and reports how many. Reported with measurements by Marcinio Stabile (PP5RCA) in [#2](https://github.com/ErikThiart/waveglass-core/issues/2).
+
 ## 1.0.2 (2026-12-07)
 
 ### Added

@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use Waveglass Core or its measurements, please cite the paper."
 title: "Waveglass Core"
-version: 1.0.2
-date-released: 2026-12-07
+version: 1.0.3
+date-released: 2026-12-08
 license: MIT
 repository-code: "https://github.com/ErikThiart/waveglass-core"
 url: "https://erikthiart.com/waveglass/"
