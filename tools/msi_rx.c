@@ -12,6 +12,7 @@
 
 #include <pthread.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -36,13 +37,13 @@ struct cap {
     /* The receive callback runs on the library's USB thread and must return
        quickly, so it only copies into this ring; a writer thread filters and
        writes. ring_head and ring_tail count complex samples ever put in and
-       taken out. */
-    int16_t        *ring;
-    size_t          ring_cap;
-    uint64_t        ring_head, ring_tail, overflow;
-    int             done;
-    pthread_mutex_t mu;
-    pthread_cond_t  cv;
+       taken out. Only the USB thread moves head and only the writer moves
+       tail, so no lock is needed and the USB thread never wakes anyone. */
+    int16_t          *ring;
+    size_t            ring_cap;
+    _Atomic uint64_t  ring_head, ring_tail;
+    uint64_t          overflow;   /* USB thread only; read after it has stopped */
+    atomic_int        done;
 };
 
 static void emit(struct cap *c, const int16_t *iq, size_t n)
@@ -109,37 +110,39 @@ static void process(struct cap *c, const int16_t *iq, size_t n)
 static void on_samples(const int16_t *iq, size_t n, void *vctx)
 {
     struct cap *c = vctx;
-    pthread_mutex_lock(&c->mu);
-    size_t room = c->ring_cap - (size_t)(c->ring_head - c->ring_tail);
+    uint64_t head = atomic_load_explicit(&c->ring_head, memory_order_relaxed);
+    uint64_t tail = atomic_load_explicit(&c->ring_tail, memory_order_acquire);
+    size_t room = c->ring_cap - (size_t)(head - tail);
     if (n > room) { c->overflow += n - room; n = room; }
-    size_t at = (size_t)(c->ring_head % c->ring_cap);
+    size_t at = (size_t)(head % c->ring_cap);
     size_t first = n < c->ring_cap - at ? n : c->ring_cap - at;
     memcpy(c->ring + 2 * at, iq, first * 2 * sizeof *iq);
     memcpy(c->ring, iq + 2 * first, (n - first) * 2 * sizeof *iq);
-    c->ring_head += n;
-    pthread_cond_signal(&c->cv);
-    pthread_mutex_unlock(&c->mu);
+    atomic_store_explicit(&c->ring_head, head + n, memory_order_release);
 }
 
 static void *writer(void *vctx)
 {
     struct cap *c = vctx;
-    pthread_mutex_lock(&c->mu);
+    uint64_t tail = atomic_load_explicit(&c->ring_tail, memory_order_relaxed);
     for (;;) {
-        while (c->ring_head == c->ring_tail && !c->done)
-            pthread_cond_wait(&c->cv, &c->mu);
-        if (c->ring_head == c->ring_tail)
-            break;
-        size_t at = (size_t)(c->ring_tail % c->ring_cap);
-        size_t n = (size_t)(c->ring_head - c->ring_tail);
+        /* read done before head, so nothing put in before done was set is missed */
+        int done = atomic_load_explicit(&c->done, memory_order_acquire);
+        uint64_t head = atomic_load_explicit(&c->ring_head, memory_order_acquire);
+        if (head == tail) {
+            if (done)
+                break;
+            usleep(5000);   /* 5 ms of samples is a small fraction of the one-second ring */
+            continue;
+        }
+        size_t at = (size_t)(tail % c->ring_cap);
+        size_t n = (size_t)(head - tail);
         if (n > c->ring_cap - at) n = c->ring_cap - at;
         if (n > 65536) n = 65536;
-        pthread_mutex_unlock(&c->mu);
         process(c, c->ring + 2 * at, n);   /* the callback never writes into [tail, head) */
-        pthread_mutex_lock(&c->mu);
-        c->ring_tail += n;
+        tail += n;
+        atomic_store_explicit(&c->ring_tail, tail, memory_order_release);
     }
-    pthread_mutex_unlock(&c->mu);
     return NULL;
 }
 
@@ -250,8 +253,6 @@ int main(int argc, char **argv)
     c.ring_cap = rate > (1 << 20) ? (size_t)rate : (size_t)1 << 20;
     c.ring = malloc(c.ring_cap * 2 * sizeof *c.ring);
     if (!c.ring) { fprintf(stderr, "out of memory\n"); msi_close(dev); return 1; }
-    pthread_mutex_init(&c.mu, NULL);
-    pthread_cond_init(&c.cv, NULL);
     if (outpath) {
         c.fp = strcmp(outpath, "-") ? fopen(outpath, "wb") : stdout;
         if (!c.fp) { perror(outpath); msi_close(dev); return 1; }
@@ -288,10 +289,7 @@ int main(int argc, char **argv)
     }
     clock_gettime(CLOCK_MONOTONIC, &t1);
     msi_stop_rx(dev);
-    pthread_mutex_lock(&c.mu);
-    c.done = 1;
-    pthread_cond_signal(&c.cv);
-    pthread_mutex_unlock(&c.mu);
+    atomic_store_explicit(&c.done, 1, memory_order_release);
     pthread_join(wt, NULL);
 
     double secs = (double)(t1.tv_sec - t0.tv_sec) + (double)(t1.tv_nsec - t0.tv_nsec) / 1e9;
@@ -315,8 +313,6 @@ int main(int argc, char **argv)
 
     if (c.fp && c.fp != stdout) fclose(c.fp);
     free(c.taps); free(c.hist); free(c.out); free(c.ring);
-    pthread_mutex_destroy(&c.mu);
-    pthread_cond_destroy(&c.cv);
     msi_close(dev);
     return 0;
 }
