@@ -2,6 +2,11 @@
 
 This project uses [semantic versioning](https://semver.org). The public API is the contents of `include/msi2500.h` and `include/msi2500_dsp.h`.
 
+## 1.0.4 (2026-12-11)
+
+### Fixed
+- `msi_rx` without `-D` lost several times more samples in 1.0.3 than in 1.0.2. The receive callback took a lock and woke the writer thread on every USB transfer, and without `-D` the writer is nearly always asleep, so every transfer paid for a wake-up. The callback and the writer now share the buffer without a lock (one writes, the other reads), and the writer checks for new samples every 5 ms instead of being woken. Reported with measurements by Marcinio Stabile (PP5RCA) in [#2](https://github.com/ErikThiart/waveglass-core/issues/2).
+
 ## 1.0.3 (2026-12-08)
 
 ### Fixed
